@@ -2614,8 +2614,39 @@ pipecat does not fire with background work in flight; `CallSession` only logs
 `user_waiting`. One rule, `wait_reassurance.refusal`, applied by agent
 acceptance (field `wait_reassurance`, so call-init refuses an inline agent) and
 the API schema: a 422 on every S2S agent but an `openai_live` client delegate.
-Nothing builds the extension on that delegate yet: #506 passes the delegate's
-LLM to `with_wait_reassurance` and decides how it meets the #257 idle hold.
+
+On that delegate (#506, `orchestrator/delegate_reassurance.py`) the delegate's
+LLM, every failover member, gets `DelegateWaitReassurance`, the extension's
+subclass (pipecat's instruction and prompt), and the delegate decides. It runs
+in pipecat's backend worker, outside the call's pipeline, so the parts are
+joined by hand (`wire_delegate_reassurance`): the live service
+(`DelegationTrackingLiveService`, told by `reassure_while_delegating`)
+broadcasts `BackgroundWorkStartedFrame` when a run of client delegations
+starts and `BackgroundWorkFinishedFrame` when none is left, and the call's S2S
+user aggregator gets `user_waiting_timeout=interval_secs`, so the caller's
+silence is user waiting, timed in front of gpt-live-1 — never idle, so the
+#257 hold in `_arm_idle_guard` is not reached (it still answers a delegation of
+an agent without wait reassurance; `test_delegation_idle_hold.py` builds none).
+The live service hands the call's `UserWaitingFrame` to the delegate's worker
+(`queue_frame`) while a delegation is current. The subclass asks the model only
+between runs (in a response or with a context queued, it answers silence at
+once: a reassurance asked mid-run would follow the answer being written),
+times nothing inside the worker (it drops pipecat's `StartFrame` timeout
+update), tells the answering run by its context holding a prompt more than
+when it asked (a tool result lands in place, before an unanswered prompt), and
+keeps that run's text out of the worker's outputs: `spoken_line` reads it
+(`>>` dropped, a marked part after a note, `∅` after the mark or not is
+silence) and `on_decided` hands the live service the line, relayed as
+commentary for gpt-live-1 to voice (`relay_reassurance`; never `answered`, so
+the delegation's outcome and pipecat's no-answer stand-in are the result's),
+or None, on which it pushes a silent `LLMMarkerResponseFrame` upstream so the
+waiting interval starts over. A spoken line is appended to the delegate's
+context as its assistant message. Dropped when the delegation asked about is
+over or answered, or the call is ending. Reads the parent's `_prompt` and
+`_silent_mark`. `tests/unit/test_delegate_wait_reassurance.py` runs the
+factory's aggregator and live service under pipecat's worker runner with the
+real `BackendLLMWorker` and a scripted delegate model;
+`tests/live/test_live_openai_live_wait_reassurance.py` (OpenAI key).
 
 ### MCP Tools (Model Context Protocol)
 Connect agents to MCP servers for auto-discovered tools. Tools are fetched at call start via `tools/list` and registered alongside webhook/builtin tools.
@@ -2782,7 +2813,9 @@ until `max_call_duration_seconds`. A silence while gpt-live-1's delegate is
 still working is not a strike: the caller is waiting on an answer, and pipecat
 holds the timer only for a function call in the call's own pipeline or the
 background work it announces (1.17), which a gpt-live-1 delegation never does
-(`test_delegation_idle_hold.py` fails once it does, and the hold can go). A
+(`test_delegation_idle_hold.py` fails once it does, and the hold can go) —
+unless the agent has `wait_reassurance` on, whose delegations TurnCall
+announces itself, making that silence user waiting (#506). A
 silence while an async tool runs is **user waiting**, never a strike either,
 on every agent (pipecat's waiting timer, not `on_user_turn_idle`); with
 `wait_reassurance` on the agent may reassure the caller through it (see

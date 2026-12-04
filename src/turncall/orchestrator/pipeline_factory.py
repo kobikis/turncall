@@ -1933,14 +1933,19 @@ def _create_client_delegate(
         update["system_prompt"] = delegation.instructions
     delegate_config = config.model_copy(update=update)
     byom_provider = config.llm.provider in ("ollama", "custom_openai")
-    # A failover group when the agent has backups (#246), as cascade builds it.
-    llm = _create_llm_stage(
-        delegate_config,
-        credentials,
-        byom_settings=byom_settings,
-        system_instruction=_build_system_instruction(
-            delegate_config, inject_tools_prompt=byom_provider
+    # A failover group when the agent has backups (#246), as cascade builds it,
+    # reassuring the caller while it works when the agent asks (#506).
+    llm = with_wait_reassurance(
+        _create_llm_stage(
+            delegate_config,
+            credentials,
+            byom_settings=byom_settings,
+            system_instruction=_build_system_instruction(
+                delegate_config, inject_tools_prompt=byom_provider
+            ),
         ),
+        config.wait_reassurance,
+        delegate=True,
     )
     register_tools(llm, tools, call_context, hangup_gate=hangup_gate)
     if knowledge is not None and knowledge.definition in tools:
@@ -2082,6 +2087,12 @@ def _create_s2s_pipeline(
 
     record_delegations(s2s_llm, call_context)
     end_unended_goodbyes(s2s_llm, call_context, {t.name for t in advertised})
+    if delegate is not None:
+        from turncall.orchestrator.delegate_reassurance import (
+            wire_delegate_reassurance,
+        )
+
+        wire_delegate_reassurance(s2s_llm, delegate)
 
     # Build context — system prompt + first_message are handled by the S2S
     # service directly (SessionProperties.instructions for OpenAI,
@@ -2114,6 +2125,14 @@ def _create_s2s_pipeline(
     # supplying one with no analyzer is the same thing plus the timeout.
     s2s_user_params = LLMUserAggregatorParams(
         user_idle_timeout=config.user_idle_timeout_ms / 1000,
+        # User waiting on a reassuring client delegate (#506): timed here, in
+        # front of gpt-live-1, since the delegate's extension sits in a worker
+        # outside this pipeline.
+        user_waiting_timeout=(
+            config.wait_reassurance.interval_secs
+            if delegate is not None and config.wait_reassurance.enabled
+            else 0
+        ),
         **(
             {
                 "vad_analyzer": _build_vad_analyzer(

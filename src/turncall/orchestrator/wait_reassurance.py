@@ -15,7 +15,9 @@ own timer, and the idle guard (`CallSession._arm_idle_guard`) counts only
 `on_user_turn_idle`, which does not fire while background work runs.
 
 The extension reads a text LLM's reply for the mark, so it belongs on an
-`llm` the call builds: cascade's, and gpt-live-1's client delegate (#506).
+`llm` the call builds: cascade's, and gpt-live-1's client delegate (#506,
+`delegate_reassurance`), whose delegations the live service announces as the
+background work the caller waits on.
 `refusal` is the one rule for every other S2S agent, applied by agent
 acceptance and by the API schema in the same words. Imports no pipecat at
 module level, so API validation loads none.
@@ -61,22 +63,27 @@ def refusal(config: _Config, *, has_tools: bool) -> str | None:
     return S2S_REFUSAL
 
 
-def with_wait_reassurance(llm: Any, settings: Any) -> Any:
+def with_wait_reassurance(llm: Any, settings: Any, *, delegate: bool = False) -> Any:
     """`llm` with pipecat's wait-reassurance extension, when `settings` (the
     agent's `wait_reassurance`) enable it; `llm` either way.
 
     A failover group's every member gets its own (an extension belongs to one
     service), so a backup the call moves to reassures as the primary did.
     Before the pipeline starts: pipecat takes an extension only before setup.
+    A gpt-live-1 client `delegate` gets the subclass that answers the call
+    rather than the backend worker it runs in (`delegate_reassurance`, #506).
     """
     if not settings.enabled:
         return llm
-    from pipecat.turns.wait_reassurance.llm_extension import (
-        WaitReassuranceLLMExtension,
-    )
+    if delegate:
+        from turncall.orchestrator.delegate_reassurance import (
+            DelegateWaitReassurance as extension,
+        )
+    else:
+        from pipecat.turns.wait_reassurance.llm_extension import (
+            WaitReassuranceLLMExtension as extension,
+        )
 
     for member in getattr(llm, "llms", None) or [llm]:
-        member.add_extension(
-            WaitReassuranceLLMExtension(interval_secs=settings.interval_secs)
-        )
+        member.add_extension(extension(interval_secs=settings.interval_secs))
     return llm

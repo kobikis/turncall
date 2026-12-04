@@ -539,6 +539,16 @@ call-init inline agent at call-init: a realtime model answers in audio, which
 carries no sign of a choice to stay silent. An eval can assert that choice
 with `{"event": "llm_marker", "marker": "silent"}`.
 
+On a gpt-live-1 agent the wait is a delegation: gpt-live-1 hands the work to
+its delegate (the agent's `llm`) and goes quiet until the answer comes back.
+With `wait_reassurance` on, that silence is user waiting too, and it is the
+delegate that is asked, since it knows what it is doing: it writes the line,
+or chooses silence, and gpt-live-1 says the line in its own voice. The
+delegate is asked between its steps, typically while it waits on a tool; a
+reassurance is never taken for the delegation's answer. Without
+`wait_reassurance`, a delegation's silence is not a strike either, but nothing
+fills it.
+
 A third case is neither timeout: a turn the VAD opened and closed with **no
 transcript** — a cough, a door, a word nothing recognized. One that *interrupted*
 the agent gets a single LLM run, so the agent asks the caller to repeat instead of
