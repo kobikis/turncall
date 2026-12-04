@@ -192,6 +192,10 @@ _JUDGE_KEYS = (
     "explainer_used",
 )
 
+# What the judge read an audio run's replies through (#502): a different STT
+# mishears the same reply differently.
+_TRANSCRIPTION_KEYS = ("bot_transcription_provider", "bot_transcription")
+
 
 async def warn_judge_changed(
     session: Any, run: Any, harness: dict[str, Any]
@@ -223,6 +227,16 @@ async def warn_judge_changed(
         key: {"previous": previous.get(key), "current": harness.get(key)}
         for key in _JUDGE_KEYS
         if key in previous and previous.get(key) != harness.get(key)
+    }
+    # The judge's transcriber (#502), only between two runs that had one: a
+    # text run transcribes nothing, and a scenario run in both modalities
+    # would otherwise announce a change at every switch.
+    changed |= {
+        key: {"previous": previous[key], "current": harness[key]}
+        for key in _TRANSCRIPTION_KEYS
+        if previous.get(key) is not None
+        and harness.get(key) is not None
+        and previous[key] != harness[key]
     }
     if not changed:
         return []

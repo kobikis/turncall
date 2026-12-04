@@ -13,6 +13,16 @@ no field is removed and none changes its value. An inline agent's
 `agent_name` is still `"dynamic"` on a phone call and null on WhatsApp (and
 on WebRTC, which did not send one).
 
+## Added
+
+- **Deepgram transcribes audio evals.** An audio eval's judge can read the
+  agent's replies through Deepgram instead of a local Moonshine model, so
+  worker pods download no transcription model: `judge.transcription:
+  {"provider": "deepgram"}` on a scenario, or
+  `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` for the platform. Moonshine stays
+  the default. A run transcribed differently from the scenario's last one
+  carries `judge_changed`. See [Evals](/guides/evals#who-transcribes-the-agent).
+
 ## Changed
 
 - **pipecat 1.17**: the speech framework moves from 1.16 to 1.17. Nothing in

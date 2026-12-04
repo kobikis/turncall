@@ -439,8 +439,20 @@ def _parse_for_run(
         # is a local Ollama nobody configured.
         platform_judge=judge,
     )
-    merged = scenario_mod.with_modality(definition, modality)
+    # Who transcribes the agent's audio for the judge, by the same rule (#502):
+    # the scenario's `judge.transcription`, then the platform's, then Moonshine.
+    merged = scenario_mod.with_modality(
+        definition, modality, bot_transcription=_platform_transcription(settings)
+    )
     return kind, scenario_mod.parse(merged, name=run.scenario_name)
+
+
+def _platform_transcription(settings: Any) -> dict[str, Any] | None:
+    """The platform's `judge.transcription` block, or None (#502)."""
+    from turncall.evals.transcription import default_block
+
+    evals = getattr(settings, "evals", None)
+    return default_block(getattr(evals, "bot_transcription_provider", None))
 
 
 def _platform_models(
