@@ -13,8 +13,53 @@ no field is removed and none changes its value. An inline agent's
 `agent_name` is still `"dynamic"` on a phone call and null on WhatsApp (and
 on WebRTC, which did not send one).
 
+## Added
+
+- **Deepgram transcribes audio evals.** An audio eval's judge can read the
+  agent's replies through Deepgram instead of a local Moonshine model, so
+  worker pods download no transcription model: `judge.transcription:
+  {"provider": "deepgram"}` on a scenario, or
+  `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` for the platform. Moonshine stays
+  the default. A run transcribed differently from the scenario's last one
+  carries `judge_changed`. A scenario whose `judge.transcription.service` no
+  audio run can build is kept and warned about (`transcription_unbuildable`),
+  unless its judge is audio. See
+  [Evals](/guides/evals#who-transcribes-the-agent).
+- **Cancellable async tools**: an async tool marked `cancellable: true` gives
+  the model a `cancel_<name>` tool while it runs, so a caller who changes
+  their mind has the lookup dropped. The stopped call's invocation ends
+  `cancelled` (a new status), the cancel is recorded as its own invocation,
+  and an eval never mocks it. Voice only.
+  [Tools](/guides/tools#cancellable-async-tools)
+- **Wait reassurance**: with `wait_reassurance: {"enabled": true}` on a
+  cascade agent, a caller waiting on a slow async tool hears one short line in
+  the agent's own words ("Still pulling that up") every `interval_secs` (10 by
+  default), or nothing when the model judges a reassurance would be odd. A
+  waiting caller is never counted as silent. Refused on speech-to-speech
+  agents other than a gpt-live-1 client delegate. See
+  [Agents](/guides/agents#while-the-caller-waits-on-the-agent).
+- **Wait reassurance on gpt-live-1**: an `openai_live` agent with a client
+  delegate and `wait_reassurance` on reassures a caller waiting on a slow
+  delegation: the delegate writes the line (or chooses silence) and
+  gpt-live-1 says it. See
+  [Agents](/guides/agents#while-the-caller-waits-on-the-agent).
+
 ## Changed
 
+- **GPT-Live agents run gpt-live-1.1 by default.** An `openai_live` agent that
+  leaves `s2s.model` unset now runs `gpt-live-1.1`, OpenAI's successor to
+  `gpt-live-1`: the same endpoint and price, more accurate transcription of the
+  caller and a steadier accent across languages. An agent that names
+  `gpt-live-1` keeps it. Standby is not available: OpenAI offers it on WebRTC
+  sessions only, and TurnCall connects to OpenAI over a WebSocket. See
+  [GPT-Live](/guides/s2s#openai-gpt-live-1).
+- **Deepgram Flux with Smart Turn.** A `flux-*` STT entry can set
+  `flux_turns: "smart_turn"` to have Smart Turn decide when the caller is
+  done while Flux transcribes (with `smart_turn_detection: true`), and such an
+  entry may share an `stt.failover` group with other models. Existing Flux
+  agents are unchanged: the default, `"flux"`, keeps Flux deciding the turn.
+  On a speech-to-speech agent, which has no STT stage, the field does nothing,
+  and the agent read says so (`flux_turns_ignored_on_s2s`).
 - **pipecat 1.17**: the speech framework moves from 1.16 to 1.17. Nothing in
   the API or agent config changes. When a caller talks over the agent, the
   words the agent had said before the barge-in stay with the reply they were
@@ -46,6 +91,12 @@ on WebRTC, which did not send one).
   reason, such as the model Gemini could not find. It now carries both, and
   every provider error that ends a call names its `provider`, not only a
   refused key. See [When a call fails](/guides/post-call-analysis#when-a-call-fails).
+- **A judge that could not decide no longer fails your eval.** When both of
+  the judge's calls fail (a provider out of credits, a key it refuses), the
+  iteration is `errored`, not `failed`: its `error` is the judge's error with
+  any credential masked, and `turncall eval` exits `2`, not `1`. A scenario
+  resting on a `metrics` expectation is no longer warned
+  `scenario_cannot_fail`.
 - **A voice that fails while it is a reply ahead now loses nothing.** When an
   agent's TTS was written off for a reply with no audio and its backup took
   over, a reply the first voice had already been handed could be lost, or

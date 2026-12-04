@@ -50,6 +50,12 @@ gpt-live-1 have both said goodbye and nothing is in flight, the call waits
 `_UNENDED_GOODBYE_SECS` for an ending tool and then ends itself, after the reply
 playing, recorded as the agent's end. Only for an agent that offers `end_call`.
 `test_goodbye_without_end_call.py`.
+
+Wait reassurance (#506): with a reassuring delegate, each run of client
+delegations is announced as background work, so pipecat times the caller's
+silence as user waiting rather than idle; the call's `UserWaitingFrame` is
+handed to the delegate, and its line relayed here as commentary
+(`delegate_reassurance`). `test_delegate_wait_reassurance.py`.
 """
 
 from __future__ import annotations
@@ -62,12 +68,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+from pipecat.frames.frames import Frame, UserWaitingFrame
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.openai.live import events
 from pipecat.services.openai.live.llm import ClientDelegation, OpenAILiveLLMService
 from pipecat.utils.errors import ErrorCategory
 from pipecat.workers.llm.backend_llm_worker import BackendError
 
 from turncall.domain.enums import CallEventType
+from turncall.orchestrator.delegate_reassurance import ReassuranceRelay
 from turncall.orchestrator.hangup import HangupAfterReply, HangupArmFrame
 from turncall.orchestrator.turn_metrics import store_call_event
 
@@ -153,12 +162,25 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
         self._agent_said_bye = False
         self._goodbye_wait: asyncio.Task[None] | None = None
         self._record_unended_goodbye: Callable[[], Awaitable[None]] | None = None
+        # Wait reassurance (#506), when the delegate reassures.
+        self._reassurance: ReassuranceRelay | None = None
 
     @property
     def delegate_llm(self) -> Any:
         """The client delegate's LLM (a failover group, #246), or None."""
+        return getattr(self.delegate_backend, "llm", None)
+
+    @property
+    def delegate_backend(self) -> Any:
+        """The client delegate's worker, or None."""
         # Only a ClientDelegation has a backend; responses mode has none.
-        return getattr(getattr(self._delegation, "backend", None), "llm", None)
+        return getattr(self._delegation, "backend", None)
+
+    @property
+    def current_delegation(self) -> Any:
+        """The delegation the delegate is working on, or None: pipecat's
+        `_LiveDelegation` (`id`, `answered`)."""
+        return self._current_delegation
 
     async def _completed(
         self, mode: str, started: float, outcome: str, ended: float | None = None
@@ -177,6 +199,8 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
             self._responses_started[delegation.id] = started
         elif delegation.target == "client" and client:
             self._client[delegation.id] = _ClientDelegation(created=started)
+            if self._reassurance is not None:
+                await self._reassurance.delegation_created()
         await super()._handle_evt_delegation_created(evt)
         if delegation.target == "client" and not client:
             await self._completed("client", started, "declined")
@@ -216,6 +240,7 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
         tracked = self._client.pop(current.id, None) if current is not None else None
         if current is None or tracked is None:
             await super()._finish_delegation()
+            await self._none_left_if_idle()
             return
         ended = time.monotonic()
         # pipecat clears the timeout task before it finishes a timed-out
@@ -243,6 +268,7 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
                 await gate.queue_frame(HangupArmFrame(current_reply=True))
         await self._completed("client", tracked.created, outcome, ended)
         await super()._finish_delegation()
+        await self._none_left_if_idle()
         await self._wait_for_end_call()
 
     async def _abandon_delegations(self) -> None:
@@ -253,6 +279,37 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
                 await self.cancel_task(tracked.goodbye_hold)
         self._client.clear()
         await super()._abandon_delegations()
+        await self._none_left_if_idle()
+
+    # --- Wait reassurance (#506, `delegate_reassurance.ReassuranceRelay`) ---
+
+    def reassure_while_delegating(self) -> None:
+        """The delegate reassures: announce client delegations as background
+        work, and hand it the call's user waiting."""
+        self._reassurance = ReassuranceRelay(self)
+
+    async def _none_left_if_idle(self) -> None:
+        if self._reassurance is not None and not self._client:
+            await self._reassurance.none_left()
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, UserWaitingFrame) and self._reassurance is not None:
+            await self._reassurance.caller_waiting(frame.quiet_secs)
+
+    async def relay_reassurance(self, line: str | None) -> None:
+        """The delegate's decision, said or dropped (`ReassuranceRelay.decided`)."""
+        if self._reassurance is not None:
+            await self._reassurance.decided(line)
+
+    @property
+    def ending(self) -> bool:
+        """A client delegate's tool has ended the call."""
+        return self._ending_gate() is not None
+
+    async def say_for(self, delegation_id: str, line: str) -> None:
+        """Have gpt-live-1 voice `line` as commentary on a delegation."""
+        await self._send_context_append(delegation_id, line, spoken=True)
 
     @property
     def delegating(self) -> bool:

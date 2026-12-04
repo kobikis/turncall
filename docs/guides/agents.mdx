@@ -436,11 +436,43 @@ Flux then owns end-of-turn: the turn ends when Flux reports it, and its start
 of turn is what interrupts the agent (unless `interruption_enabled` is false).
 Smart Turn is not run for a Flux agent whatever `smart_turn_detection` says —
 it would only wait again after Flux had decided — and `silence_timeout_ms` is
-not used. Tune Flux with its own `eot_threshold` (confidence needed to end a
+not used, unless the entry opts into [Smart Turn](#flux-with-smart-turn). Tune Flux with its own `eot_threshold` (confidence needed to end a
 turn) and `eot_timeout_ms` (silence that ends one regardless) in `stt.extra`;
 `min_confidence` and `language_hints` (for `flux-general-multi`) go there too.
 Other keys are ignored. `stt.language` is not sent: `flux-general-en` is English
 and `flux-general-multi` detects the language.
+
+#### Flux with Smart Turn
+
+To keep Flux's transcription but have Smart Turn decide when the caller is
+done, set `flux_turns` to `"smart_turn"` on the Flux entry:
+
+```json
+{
+  "stt": {"provider": "deepgram", "model": "flux-general-en", "flux_turns": "smart_turn"},
+  "smart_turn_detection": true
+}
+```
+
+VAD and Smart Turn then end the turn as with any other STT, and each time VAD
+hears the caller stop, Flux is asked for its final transcript. VAD waits 0.5 s
+of silence for that rather than Smart Turn's usual 0.2 s, whatever
+`silence_timeout_ms` says: asked sooner, Flux lost short utterances whole. Flux's
+`eot_threshold` is held at 1.0 so it never ends a turn on its own (one in
+`stt.extra` is replaced); `eot_timeout_ms` still applies. It needs
+`smart_turn_detection: true`, takes no `eager_eot_threshold` (the prediction is
+Flux's end of turn, which Smart Turn replaces), and is only for a `flux-*`
+model — each a 422 otherwise.
+
+The default, `"flux"`, is the turn-taking above, so an existing Flux agent is
+unchanged. A Flux entry following Smart Turn can share an `stt.failover` group
+with other models — Nova as Flux's backup, say — since every member's turns end
+the same way; one that owns the turn cannot (a 422). Compare the two by each
+turn's `turn_end_ms` (below).
+
+A speech-to-speech agent has no STT stage, so `flux_turns` does nothing there:
+the agent read carries a `flux_turns_ignored_on_s2s` warning naming each entry
+that sets it.
 
 `eager_eot_threshold` (at most `eot_threshold`, e.g. `0.5`) starts the reply
 early: when Flux predicts the turn is ending, the LLM starts answering, and the
@@ -482,6 +514,49 @@ than your exact string.
   decides you have finished your sentence. That one is measured in hundreds of
   milliseconds; this one in seconds, and only after the agent has spoken.
 </Note>
+
+### While the caller waits on the agent
+
+A caller who is quiet because the agent is busy is not idle. While an
+[async tool](/guides/tools#sync-and-async-tools) the agent started is still
+running, the silence is **user waiting**: the idle guard never nudges and
+never counts it toward `customer_silent`, however slow the tool. That holds
+for every agent.
+
+With `wait_reassurance` on, the agent can fill a long wait. After
+`interval_secs` of quiet while the tool runs, the model is asked whether to
+reassure the caller — a **wait reassurance**: one short line in its own words,
+shaped by what the caller asked for ("Still pulling that up"), never a result
+and never a question. The model may also choose to say nothing, which is
+neither spoken nor added to the conversation. It is asked again after each
+interval until the tool answers.
+
+```json
+{
+  "wait_reassurance": {"enabled": true, "interval_secs": 10}
+}
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `wait_reassurance.enabled` | `false` | Off unless turned on, so no existing agent starts saying new things |
+| `wait_reassurance.interval_secs` | `10` | Seconds of quiet while the caller waits before the model is asked, and again after each reassurance or choice to stay silent. `1`–`300` |
+
+A cascade agent only, and a gpt-live-1 (`openai_live`) agent with a client
+delegate. Any other speech-to-speech agent is refused with a `422`, as is a
+call-init inline agent at call-init: a realtime model answers in audio, which
+carries no sign of a choice to stay silent. An eval can assert that choice
+with `{"event": "llm_marker", "marker": "silent"}`.
+
+On a gpt-live-1 agent the wait is a delegation: gpt-live-1 hands the work to
+its delegate (the agent's `llm`) and goes quiet until the answer comes back.
+With `wait_reassurance` on, that silence is user waiting too, and it is the
+delegate that is asked, since it knows what it is doing: it writes the line,
+or chooses silence, and gpt-live-1 says the line in its own voice. The
+delegate is asked between its steps, typically while it waits on a tool; a
+reassurance is never taken for the delegation's answer. Without
+`wait_reassurance`, a delegation's silence is not a strike either, but nothing
+fills it.
 
 A third case is neither timeout: a turn the VAD opened and closed with **no
 transcript** — a cough, a door, a word nothing recognized. One that *interrupted*

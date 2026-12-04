@@ -32,6 +32,7 @@ from uuid import UUID
 
 from loguru import logger
 
+from turncall.domain.cancellable_tools import cancel_tool_names
 from turncall.domain.config_secrets import sanitize_config, sanitize_target
 from turncall.domain.enums import (
     EvalKind,
@@ -439,8 +440,20 @@ def _parse_for_run(
         # is a local Ollama nobody configured.
         platform_judge=judge,
     )
-    merged = scenario_mod.with_modality(definition, modality)
+    # Who transcribes the agent's audio for the judge, by the same rule (#502):
+    # the scenario's `judge.transcription`, then the platform's, then Moonshine.
+    merged = scenario_mod.with_modality(
+        definition, modality, bot_transcription=_platform_transcription(settings)
+    )
     return kind, scenario_mod.parse(merged, name=run.scenario_name)
+
+
+def _platform_transcription(settings: Any) -> dict[str, Any] | None:
+    """The platform's `judge.transcription` block, or None (#502)."""
+    from turncall.evals.transcription import default_block
+
+    evals = getattr(settings, "evals", None)
+    return default_block(getattr(evals, "bot_transcription_provider", None))
 
 
 def _platform_models(
@@ -509,10 +522,15 @@ async def _plan_run(
     harness = harness_config(parsed)
     warnings = scenario_mod.assertion_warnings(parsed)
     warnings += skills.warnings
+    # The `cancel_<name>` tools the call offers (#504): never mocked.
+    cancel_tools = cancel_tool_names([*target.config.tools, *skills.tools])
     warnings += warn_unmatched_mocks(
-        tool_mocks, target, run_id=run.id, skill_tools=skills.tool_names
+        tool_mocks,
+        target,
+        run_id=run.id,
+        skill_tools=skills.tool_names | cancel_tools,
     )
-    warnings += warn_never_mocked(tool_mocks)
+    warnings += warn_never_mocked(tool_mocks, cancel_tools=cancel_tools)
     warnings += await warn_judge_changed(session, run, harness)
     warnings += warn_worker_stale(harness)
     warnings += warn_ambience_skipped(target)

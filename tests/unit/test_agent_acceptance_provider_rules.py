@@ -147,18 +147,87 @@ async def test_an_s2s_rule_on_a_cascade_agent_is_not_refused() -> None:
     await _accepted({"s2s": {"provider": "xai", "temperature": 0.5}})
 
 
-async def test_deepgram_flux_mixed_with_another_stt_is_refused() -> None:
+_FLUX_THEN_NOVA = {
+    "provider": "deepgram",
+    "model": "flux-general-en",
+    "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
+}
+
+
+@pytest.mark.parametrize("smart_turn_detection", [True, False])
+async def test_deepgram_flux_owning_the_turn_mixed_with_another_stt_is_refused(
+    smart_turn_detection: bool,
+) -> None:
+    """`smart_turn_detection` does not move a Flux model off its own turns
+    (#503): only `flux_turns` does."""
     refusal = await _refused(
-        {
-            "stt": {
-                "provider": "deepgram",
-                "model": "flux-general-en",
-                "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
-            }
-        }
+        {"stt": _FLUX_THEN_NOVA, "smart_turn_detection": smart_turn_detection}
     )
 
     assert (refusal.field, refusal.reason) == ("stt.failover", MIXED_FLUX_GROUP)
+
+
+async def test_deepgram_flux_following_smart_turn_mixes_with_another_stt() -> None:
+    """#503: Smart Turn ends the turn on every member, so a switch strands
+    nothing."""
+    await _accepted({"stt": {**_FLUX_THEN_NOVA, "flux_turns": "smart_turn"}})
+
+
+@pytest.mark.parametrize(
+    ("config", "field", "says"),
+    [
+        (
+            {"stt": {"model": "nova-3-general", "flux_turns": "smart_turn"}},
+            "stt.flux_turns",
+            "is for a Deepgram Flux model",
+        ),
+        (
+            {
+                "stt": {
+                    "model": "flux-general-en",
+                    "failover": [
+                        {"model": "nova-3-general", "flux_turns": "smart_turn"}
+                    ],
+                }
+            },
+            "stt.failover[0].flux_turns",
+            "is for a Deepgram Flux model",
+        ),
+        (
+            {
+                "stt": {"model": "flux-general-en", "flux_turns": "smart_turn"},
+                "smart_turn_detection": False,
+            },
+            "stt.flux_turns",
+            "needs smart_turn_detection: true",
+        ),
+        (
+            {
+                "stt": {
+                    "model": "flux-general-en",
+                    "flux_turns": "smart_turn",
+                    "extra": {"eager_eot_threshold": 0.5},
+                }
+            },
+            "stt.flux_turns",
+            "eager_eot_threshold",
+        ),
+        (
+            {"stt": {"model": "flux-general-en", "flux_turns": "vad"}},
+            "stt.flux_turns",
+            "must be one of flux, smart_turn",
+        ),
+    ],
+    ids=["not-flux", "failover-not-flux", "smart-turn-off", "eager", "unknown"],
+)
+async def test_flux_turns_smart_turn_that_cannot_run_is_refused(
+    config: dict, field: str, says: str
+) -> None:
+    """The same rule as the API's 422, for a call-init inline agent (#503)."""
+    refusal = await _refused(config)
+
+    assert refusal.field == field
+    assert refusal.reason.startswith(field) and says in refusal.reason
 
 
 async def test_an_eleven_realtime_session_longer_than_eleven_allows_is_refused() -> (

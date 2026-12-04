@@ -27,11 +27,15 @@ from turncall.domain.models import (
 )
 from turncall.orchestrator.avatar_stage import avatar_stage, s2s_avatar_stage
 from turncall.orchestrator.deepgram_flux import (
+    PIPELINE_VAD_STOP_SECS,
     create_flux_stt,
     flux_turn_strategies,
+    follows_smart_turn,
     is_eager,
     is_flux,
+    owns_turn,
 )
+from turncall.orchestrator.delegate_reassurance import wire_delegate_reassurance
 from turncall.orchestrator.knowledge_processor import (
     KnowledgeTool,
     knowledge_tool,
@@ -44,6 +48,7 @@ from turncall.orchestrator.procedures import (
     move_after_speech_stage,
     procedure_window_stage,
 )
+from turncall.orchestrator.wait_reassurance import with_wait_reassurance
 from turncall.services.credentials import Credentials
 from turncall.services.llm_models import resolve_llm_model
 from turncall.services.tool_mocks import ToolMocks
@@ -247,13 +252,6 @@ def _stt_model(provider: str, configured: str, language: str | None = "en") -> s
     return _STT_DEFAULTS.get(provider, configured)
 
 
-def _flux_owns_turn(config: AgentConfig) -> bool:
-    """Whether the agent's STT decides when the caller's turn is over (#204)."""
-    return config.stt.provider == "deepgram" and is_flux(
-        _stt_model("deepgram", config.stt.model)
-    )
-
-
 def _create_stt_service(
     config: AgentConfig, credentials: Credentials, *, sample_rate: int = 8000
 ) -> Any:
@@ -284,6 +282,7 @@ def _create_stt_service(
             },
             sample_rate=sample_rate,
             interruptions=config.interruption_enabled,
+            follows_smart_turn=not owns_turn(config.stt),
         )
 
     if provider == "deepgram":
@@ -431,8 +430,8 @@ def _create_stt_stage(
 ) -> Any:
     """The call's STT: the service itself, or it and its backups (#223). Each
     entry is built as `stt` would be, so its model resolves on its own terms.
-    A group mixing Flux with other models never gets here: agent acceptance
-    refuses it (`deepgram_flux.mixes_flux`, #481)."""
+    A group disagreeing on who ends the turn never gets here: agent acceptance
+    refuses it (`deepgram_flux.mixes_flux`, #481, #503)."""
     stt = _create_stt_service(config, credentials, sample_rate=sample_rate)
     if not config.stt.failover:
         return stt
@@ -1229,18 +1228,23 @@ def _build_vad_analyzer(
     turns.
 
     Without Smart Turn nothing else decides the turn, so `silence_timeout_ms`
-    keeps driving VAD there — including on S2S. Unless the STT is Deepgram
-    Flux, which decides the turn itself (#204): VAD stays at 0.2 then, deciding
-    nothing, as the point the latency observer measures from.
+    keeps driving VAD there — including on S2S. Unless Deepgram Flux owns the
+    turn (#204, #503): VAD stays at 0.2 then, deciding nothing, as the point
+    the latency observer measures from. Flux following Smart Turn gets
+    `PIPELINE_VAD_STOP_SECS`, since each VAD stop finalizes it.
     """
     from pipecat.audio.vad.vad_analyzer import VAD_STOP_SECS
 
     from turncall.orchestrator.turn_detection import silero_vad
 
     decided_elsewhere = smart_turn and (
-        config.smart_turn_detection or _flux_owns_turn(config)
+        config.smart_turn_detection or owns_turn(config.stt)
     )
     stop_secs = VAD_STOP_SECS if decided_elsewhere else config.silence_timeout_ms / 1000
+    if smart_turn and follows_smart_turn(config.stt):
+        # Each VAD stop finalizes pipeline-driven Flux; at 0.2 s it lost
+        # short utterances (`PIPELINE_VAD_STOP_SECS`).
+        stop_secs = PIPELINE_VAD_STOP_SECS
     return silero_vad(
         sample_rate=sample_rate, stop_secs=stop_secs, pipecat_settings=pipecat_settings
     )
@@ -1257,11 +1261,11 @@ def _build_turn_strategies(config: AgentConfig, *, smart_turn: bool) -> Any | No
     Returns None when the agent asked for neither, leaving Pipecat's defaults
     alone. `smart_turn=False` for S2S, which has no cascade turn analyzer.
 
-    A Deepgram Flux agent gets Flux's strategies instead, whatever
-    `smart_turn_detection` says: Flux decides the turn, and a Smart Turn stop
-    strategy beside it would only add a second wait after Flux's (#204).
+    Deepgram Flux owning the turn gets Flux's strategies instead: a Smart Turn
+    stop strategy beside it would only add a second wait after Flux's (#204).
+    Flux following Smart Turn (#503) takes the ordinary path.
     """
-    if smart_turn and _flux_owns_turn(config):
+    if smart_turn and owns_turn(config.stt):
         return flux_turn_strategies(
             interruptions=config.interruption_enabled,
             eager=is_eager(config.stt.extra),
@@ -1594,6 +1598,7 @@ def create_pipeline(
         byom_settings=byom_settings,
         system_instruction=system_instruction,
     )
+    with_wait_reassurance(llm, config.wait_reassurance, delegate=False)
     tts = _create_tts_stage(config, credentials)
 
     # query_knowledge (tool mode) is registered here, before pipeline_builder
@@ -1933,6 +1938,7 @@ def _create_client_delegate(
             delegate_config, inject_tools_prompt=byom_provider
         ),
     )
+    with_wait_reassurance(llm, config.wait_reassurance, delegate=True)
     register_tools(llm, tools, call_context, hangup_gate=hangup_gate)
     if knowledge is not None and knowledge.definition in tools:
         # Over the bridge's handler for the name, which would POST it nowhere.
@@ -2073,6 +2079,9 @@ def _create_s2s_pipeline(
 
     record_delegations(s2s_llm, call_context)
     end_unended_goodbyes(s2s_llm, call_context, {t.name for t in advertised})
+    waiting_timeout = wire_delegate_reassurance(
+        s2s_llm, delegate, config.wait_reassurance
+    )
 
     # Build context — system prompt + first_message are handled by the S2S
     # service directly (SessionProperties.instructions for OpenAI,
@@ -2105,6 +2114,7 @@ def _create_s2s_pipeline(
     # supplying one with no analyzer is the same thing plus the timeout.
     s2s_user_params = LLMUserAggregatorParams(
         user_idle_timeout=config.user_idle_timeout_ms / 1000,
+        user_waiting_timeout=waiting_timeout,
         **(
             {
                 "vad_analyzer": _build_vad_analyzer(

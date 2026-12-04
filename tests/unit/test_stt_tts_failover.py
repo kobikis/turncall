@@ -26,7 +26,7 @@ from pipecat.tests.utils import SleepFrame, run_test
 from pipecat.utils.errors import ErrorCategory
 from pydantic import ValidationError
 
-from tests.accepted import refusal
+from tests.accepted import accepted, refusal
 from tests.conftest import creds
 from tests.failover_fakes import FakeTTS, watch_failovers
 from turncall.api.v1.schemas.agents import (
@@ -44,6 +44,20 @@ from turncall.orchestrator.pipeline_factory import (
 )
 
 _AUDIO = b"\x00\x01" * 160
+
+
+def _smart_turn_flux(stt: dict) -> dict:
+    """`stt` with its Flux entry handed to Smart Turn (#503)."""
+    flux = {"flux_turns": "smart_turn"}
+    if stt.get("model", "").startswith("flux"):
+        return {**stt, **flux}
+    return {
+        **stt,
+        "failover": [
+            {**entry, **flux} if entry.get("model", "").startswith("flux") else entry
+            for entry in stt["failover"]
+        ],
+    }
 
 
 def _audio() -> InputAudioRawFrame:
@@ -360,16 +374,34 @@ class TestValidation:
                 ]
             )
 
-    def test_flux_cannot_share_a_group_with_other_models(self) -> None:
+    def test_flux_owning_the_turn_cannot_share_a_group_with_other_models(
+        self,
+    ) -> None:
         with pytest.raises(ValidationError, match="Flux"):
-            STTConfigSchema(
-                failover=[{"provider": "deepgram", "model": "flux-general-en"}]
+            AgentConfigSchema(
+                stt={
+                    "failover": [{"provider": "deepgram", "model": "flux-general-en"}]
+                },
             )
-        both_flux = STTConfigSchema(
-            model="flux-general-en",
-            failover=[{"provider": "deepgram", "model": "flux-general-multi"}],
+        both_flux = AgentConfigSchema(
+            stt={
+                "model": "flux-general-en",
+                "failover": [{"provider": "deepgram", "model": "flux-general-multi"}],
+            },
         )
-        assert len(both_flux.failover) == 1
+        assert len(both_flux.stt.failover) == 1
+
+    def test_flux_following_smart_turn_shares_a_group(self) -> None:
+        """#503: Smart Turn ends every member's turns, so a Flux outage can
+        fall back to Nova and back the other way."""
+        config = AgentConfigSchema(
+            stt={
+                "model": "flux-general-en",
+                "flux_turns": "smart_turn",
+                "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
+            },
+        )
+        assert config.stt.failover[0].model == "nova-3-general"
 
     def test_survives_ingest_to_domain(self) -> None:
         schema = AgentConfigSchema(
@@ -483,14 +515,47 @@ class TestBuild:
         ],
         ids=["flux-then-nova", "nova-then-flux", "flux-then-openai"],
     )
-    def test_a_mixed_flux_group_never_runs(self, stt: dict) -> None:
+    @pytest.mark.parametrize("smart_turn_detection", [True, False])
+    def test_a_mixed_flux_group_never_runs(
+        self, stt: dict, smart_turn_detection: bool
+    ) -> None:
         """Either direction, and whichever way the config arrived: a stored
         agent is refused at the API (422), a call-init inline agent by agent
-        acceptance at call-init, in the same words (#481)."""
+        acceptance at call-init, in the same words (#481) — while its Flux
+        member owns the turn, whatever `smart_turn_detection` says (#503)."""
+        config = {"stt": stt, "smart_turn_detection": smart_turn_detection}
         with pytest.raises(ValidationError, match="Flux"):
-            STTConfigSchema.model_validate(stt)
-        refused = refusal({"stt": stt})
+            AgentConfigSchema.model_validate(config)
+        refused = refusal(config)
         assert (refused.field, refused.reason) == ("stt.failover", MIXED_FLUX_GROUP)
+
+    @pytest.mark.parametrize(
+        "stt",
+        [
+            {
+                "model": "flux-general-en",
+                "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
+            },
+            {
+                "provider": "deepgram",
+                "failover": [{"provider": "deepgram", "model": "flux-general-en"}],
+            },
+        ],
+        ids=["flux-then-nova", "nova-then-flux"],
+    )
+    def test_a_flux_group_following_smart_turn_builds(self, stt: dict) -> None:
+        """#503: accepted at the API and by acceptance, and every Flux member
+        is built pipeline-driven, so a switch keeps Smart Turn's turns."""
+        from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+
+        raw = {"stt": _smart_turn_flux(stt)}
+        AgentConfigSchema.model_validate(raw)
+        config = accepted(raw).config
+        group = _create_stt_stage(config, creds(deepgram="dg"), sample_rate=8000)
+        assert isinstance(group, FailoverSTT)
+        flux = [s for s in group.services if isinstance(s, DeepgramFluxSTTService)]
+        assert len(flux) == 1
+        assert flux[0]._vad_force_turn_endpoint
 
     def test_flux_only_group_builds_flux_members(self) -> None:
         from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService

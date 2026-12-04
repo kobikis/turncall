@@ -57,7 +57,7 @@ curl -X POST http://localhost:8090/v1/eval-runs \
 The response is `202 Accepted` with a `batch_id`: a dedicated worker executes runs, never the API process, so eval load can never become dead air on a live call.
 
 <Warning>
-**Assert content, not just the event.** `{"event": "llm_response"}` on its own can pass with the agent's LLM completely broken — when a provider rejects the model name, an *empty* response is still emitted. Always pair the event with `text_contains`, `text_excludes`, an `eval:` criterion, or a `function_call` with its `calls:`.
+**Assert content, not just the event.** `{"event": "llm_response"}` on its own can pass with the agent's LLM completely broken — when a provider rejects the model name, an *empty* response is still emitted. Always pair the event with `text_contains`, `text_excludes`, an `eval:` criterion, or a `function_call` with its `calls:`. A `metrics` expectation counts too: it waits for a report of what the agent measured (`metric: ttfb`, `processor: LLM`), and an agent whose provider never answered measured nothing.
 
 There is no `matches:` field. Pipecat's parser drops keys it does not know, so an expectation resting on one parses cleanly, stores, runs, and asserts nothing — which is why a create, an update and a run all report `scenario_cannot_fail` when nothing in a scenario asserts content.
 </Warning>
@@ -110,6 +110,8 @@ A mocked tool returns your canned response and the real webhook is never called 
 
 An agent that skips the confirmation and moves straight to `cancelled` fails this run: its move arrives with the wrong arguments (and the procedure refuses it). That is a verdict about the agent, so the run is `failed`, not `errored`. An eval records no `procedure.*` call events; the path is in `tool_calls`. A move onto an [escalate step](/guides/agents#procedures) runs its transfer or handoff as `transfer_call` or `handoff_to_agent` would run: mocked by a mock of that name, and refused under `mock_only` without one, so a scenario that reaches an escalate step mocks its action.
 
+An agent with [wait reassurance](/guides/agents#while-the-caller-waits-on-the-agent) decides, while the caller waits on an async tool, whether to reassure them or stay silent. A choice of silence is asserted with an `llm_marker` expectation: `{"event": "llm_marker", "marker": "silent"}`. A mock answers at once, so nothing is waited on: the tool has to run, under the `live` policy against a webhook slower than `interval_secs`. A spoken reassurance is a reply like any other.
+
 Mocks belong to the scenario, not the run: "the booking succeeds, does it report the confirmation correctly?" and "the booking fails, does it avoid claiming success?" are two different tests.
 
 <Note>
@@ -123,6 +125,21 @@ Mocks belong to the scenario, not the run: "the booking succeeds, does it report
 <Note>
 Audio runs use local models for the caller's voice and the judge's transcription, downloaded on first use. Budget for that the first time.
 </Note>
+
+### Who transcribes the agent
+
+The judge reads the agent's reply through a transcriber. By default that is Moonshine, local and keyless. Deepgram can do it instead, so the worker needs no transcription model:
+
+```json
+{
+  "judge": {"transcription": {"provider": "deepgram", "model": "nova-3-general", "language": "en"}},
+  "turns": [ /* ... */ ]
+}
+```
+
+`provider` is `moonshine` or `deepgram`; `model` and `language` are optional and the only other fields, and anything else is a `422`. Pipecat's own `service: "moonshine"` or `"whisper"` blocks still work as written. A `service` pipecat cannot build is a `422` when the scenario's judge is audio (`judge.modality: "audio"`); otherwise it is kept, since a text run never reads the block, and the scenario carries a `transcription_unbuildable` warning: an audio run of it errors. Deepgram's key comes from the project's `deepgram` credential, else `DEEPGRAM_API_KEY` — never from the scenario — and a run with neither errors, naming them.
+
+Set it for the platform with `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` on the worker. Precedence is the judge's: the scenario's `judge.transcription`, taken whole, then the platform's, then Moonshine. Nothing changes because a Deepgram key exists. `harness_config` records `bot_transcription` and `bot_transcription_provider`, and a run transcribed differently from the scenario's last audio run with a verdict carries `judge_changed`.
 
 ## Choosing the judge
 
@@ -173,7 +190,7 @@ There is deliberately **no run-level override**: a `judge` on `POST /v1/eval-run
 
 ### Knowing which judge decided
 
-Every run's `harness_config` records `judge_provider`, `judge_model`, `judge_temperature`, `judge_service`, `judge_factory` and `judge_used` — plus the explainer trio above — the last because pipecat fills its default in whether or not a judge is ever asked anything, and a snapshot naming a model that never ran is the same lie as a policy that was never enforced.
+Every run's `harness_config` records `judge_provider`, `judge_model`, `judge_temperature`, `judge_service`, `judge_factory` and `judge_used` — plus the explainer trio above and, on an audio run, the transcriber — the last because pipecat fills its default in whether or not a judge is ever asked anything, and a snapshot naming a model that never ran is the same lie as a policy that was never enforced.
 
 On top of that, a run whose judge differs from the last run of the same scenario to reach a verdict carries a **`judge_changed`** warning naming both. A scenario that passed yesterday and fails today otherwise reads identically whether the agent regressed or the judge moved underneath it.
 
@@ -206,7 +223,7 @@ export TURNCALL_API_URL=https://api.example.com TURNCALL_API_KEY=tc_xxx
 turncall eval run --tag pre-publish --agent-name support
 ```
 
-**Exit 0 only if every run passed.** A failure exits `1`; an error — a judge outage, a pipeline that died — exits `2`, so a broken checker never reads as a broken agent.
+**Exit 0 only if every run passed.** A failure exits `1`; an error — a judge outage or a judge that gave no verdict, a pipeline that died — exits `2`, so a broken checker never reads as a broken agent.
 
 ```yaml
 - run: turncall eval run --tag pre-publish --agent-name support
@@ -256,6 +273,8 @@ curl http://localhost:8090/v1/eval-runs/batches/<batch_id> -H "Authorization: Be
 ```
 
 A run reports `passed_count`/`failed_count` out of `iterations` — there is no score. `errored` is neither: it means the harness could not complete, so it counts toward no rate at all.
+
+A judge that could not decide makes the iteration `errored` too. Pipecat asks the judge twice; when both calls fail — a provider out of credits, a key it refuses, a judge that is down — the expectation is `judge_no_verdict`, the iteration's `error` is the judge's error (`the judge gave no verdict: ...`) with any credential the provider echoed masked, and the transcript is kept. The same holds for a simulation whose goal, or a metric short of its `min_score`, went unjudged. An iteration with a real failure beside the judge's — a `text_contains` miss on another turn — is still `failed`. Like any `errored` iteration it counts toward neither rate: in a run of several iterations, the run is `errored` only when no iteration reached a verdict, so one unjudged iteration beside passing ones leaves the run `passed`.
 
 Every verdict a judge produced carries a **`confidence`** beside it — a scripted expectation and its failures, a simulation's goal verdict, and each per-turn verdict of a judged metric. `null` is not zero: zero is "the judge was certain of the opposite", the strongest verdict there is, while `null` means no judge made a claim at all (`text_contains`, a `function_call`, a measured metric). There is deliberately no aggregate — averaging per-turn probabilities into one number invents a figure nothing measured.
 

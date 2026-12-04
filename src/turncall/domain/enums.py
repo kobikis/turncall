@@ -55,6 +55,9 @@ class ToolExecutionStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     TIMED_OUT = "timed_out"
+    # Stopped while it ran: the model cancelled it (#504), the caller talked
+    # over a sync one, or the call ended first.
+    CANCELLED = "cancelled"
 
 
 class ToolExecutionMode(StrEnum):
@@ -373,6 +376,17 @@ class EvalModelProvider(StrEnum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     JEV = "jev"
+
+
+class EvalTranscriptionProvider(StrEnum):
+    """Who transcribes the agent's audio for the judge in an audio eval (#502).
+
+    `evals.transcription.PROVIDERS` maps each to what pipecat builds; the set
+    is the allowlist, as for the judge. `moonshine` is the default and local.
+    """
+
+    MOONSHINE = "moonshine"
+    DEEPGRAM = "deepgram"
 
 
 class EvalToolPolicy(StrEnum):
