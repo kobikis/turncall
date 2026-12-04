@@ -2567,6 +2567,27 @@ Optional `webhook_secret`: when set, each POST is HMAC-signed (`X-TurnCall-Signa
 
 `execution_mode` (voice only): `sync` (default) cancels an in-flight call when the caller talks over the agent; `async` lets it finish and delivers the result when it arrives — for a lookup slower than the conversation. Maps to Pipecat's `cancel_on_interruption`. Text turns are request/response, so the field is ignored there.
 
+**Wait reassurance** (#505, `orchestrator/wait_reassurance.py`): agent config
+`wait_reassurance: {enabled, interval_secs}` (off; 10 s, pipecat's default;
+1–300, the domain's `WAIT_REASSURANCE_INTERVAL_RANGE` at the API and for an
+inline agent alike). On, `with_wait_reassurance` attaches pipecat's
+`WaitReassuranceLLMExtension` (its own instruction and prompt) to the call's
+LLM at the cascade build, one per failover member, since an extension belongs
+to one service. **User waiting** — quiet after the agent's turn while an
+async tool runs, which pipecat announces as background work — for
+`interval_secs` makes the user aggregator broadcast a `UserWaitingFrame`; the
+extension appends a developer message and runs the LLM, which says one short
+line or answers the silent mark `∅`, dropped unspoken and out of the context
+and broadcast as an `LLMMarkerResponseFrame` of kind `silent` (an eval's
+`llm_marker` with `marker: silent`; a mock answers at once, so the eval's tool
+runs `live`). Never a strike: the idle guard counts `on_user_turn_idle`, which
+pipecat does not fire with background work in flight; `CallSession` only logs
+`user_waiting`. One rule, `wait_reassurance.refusal`, applied by agent
+acceptance (field `wait_reassurance`, so call-init refuses an inline agent) and
+the API schema: a 422 on every S2S agent but an `openai_live` client delegate.
+Nothing builds the extension on that delegate yet: #506 passes the delegate's
+LLM to `with_wait_reassurance` and decides how it meets the #257 idle hold.
+
 ### MCP Tools (Model Context Protocol)
 Connect agents to MCP servers for auto-discovered tools. Tools are fetched at call start via `tools/list` and registered alongside webhook/builtin tools.
 
@@ -2730,7 +2751,11 @@ until `max_call_duration_seconds`. A silence while gpt-live-1's delegate is
 still working is not a strike: the caller is waiting on an answer, and pipecat
 holds the timer only for a function call in the call's own pipeline or the
 background work it announces (1.17), which a gpt-live-1 delegation never does
-(`test_delegation_idle_hold.py` fails once it does, and the hold can go). Like
+(`test_delegation_idle_hold.py` fails once it does, and the hold can go). A
+silence while an async tool runs is **user waiting**, never a strike either,
+on every agent (pipecat's waiting timer, not `on_user_turn_idle`); with
+`wait_reassurance` on the agent may reassure the caller through it (see
+"Tools", #505). Like
 `max_duration_reached` it records a marker event (`call.customer_silent`) and is inferred **above** `assistant_ended` — ending
 the call is how the guard gives up, so without its own branch it would read as
 `assistant_ended_call`. Not to be confused with `silence_timeout_ms`, the VAD

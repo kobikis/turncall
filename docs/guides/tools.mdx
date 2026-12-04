@@ -168,6 +168,11 @@ Use `async` for work that is slower than the conversation — a CRM lookup, an
 availability check against a slow system — so a caller saying "actually, make
 that Tuesday" doesn't throw away a request already in flight.
 
+While an async tool runs, a caller who stays quiet is waiting on the agent,
+not idle: they are never asked "Are you still there?" or hung up on for it.
+To have the agent reassure them during a long wait, turn on
+[`wait_reassurance`](/guides/agents#while-the-caller-waits-on-the-agent).
+
 <Note>
   Voice only. A text turn is request/response: there is no ongoing conversation
   to deliver a late result into, so `execution_mode` is ignored on SMS, the

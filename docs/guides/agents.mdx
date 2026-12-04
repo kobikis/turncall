@@ -483,6 +483,39 @@ than your exact string.
   milliseconds; this one in seconds, and only after the agent has spoken.
 </Note>
 
+### While the caller waits on the agent
+
+A caller who is quiet because the agent is busy is not idle. While an
+[async tool](/guides/tools#sync-and-async-tools) the agent started is still
+running, the silence is **user waiting**: the idle guard never nudges and
+never counts it toward `customer_silent`, however slow the tool. That holds
+for every agent.
+
+With `wait_reassurance` on, the agent can fill a long wait. After
+`interval_secs` of quiet while the tool runs, the model is asked whether to
+reassure the caller — a **wait reassurance**: one short line in its own words,
+shaped by what the caller asked for ("Still pulling that up"), never a result
+and never a question. The model may also choose to say nothing, which is
+neither spoken nor added to the conversation. It is asked again after each
+interval until the tool answers.
+
+```json
+{
+  "wait_reassurance": {"enabled": true, "interval_secs": 10}
+}
+```
+
+| Field | Default | Description |
+|-------|---------|-------------|
+| `wait_reassurance.enabled` | `false` | Off unless turned on, so no existing agent starts saying new things |
+| `wait_reassurance.interval_secs` | `10` | Seconds of quiet while the caller waits before the model is asked, and again after each reassurance or choice to stay silent. `1`–`300` |
+
+A cascade agent only, and a gpt-live-1 (`openai_live`) agent with a client
+delegate. Any other speech-to-speech agent is refused with a `422`, as is a
+call-init inline agent at call-init: a realtime model answers in audio, which
+carries no sign of a choice to stay silent. An eval can assert that choice
+with `{"event": "llm_marker", "marker": "silent"}`.
+
 A third case is neither timeout: a turn the VAD opened and closed with **no
 transcript** — a cough, a door, a word nothing recognized. One that *interrupted*
 the agent gets a single LLM run, so the agent asks the caller to repeat instead of

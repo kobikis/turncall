@@ -13,6 +13,16 @@ no field is removed and none changes its value. An inline agent's
 `agent_name` is still `"dynamic"` on a phone call and null on WhatsApp (and
 on WebRTC, which did not send one).
 
+## Added
+
+- **Wait reassurance**: with `wait_reassurance: {"enabled": true}` on a
+  cascade agent, a caller waiting on a slow async tool hears one short line in
+  the agent's own words ("Still pulling that up") every `interval_secs` (10 by
+  default), or nothing when the model judges a reassurance would be odd. A
+  waiting caller is never counted as silent. Refused on speech-to-speech
+  agents other than a gpt-live-1 client delegate. See
+  [Agents](/guides/agents#while-the-caller-waits-on-the-agent).
+
 ## Changed
 
 - **pipecat 1.17**: the speech framework moves from 1.16 to 1.17. Nothing in

@@ -8964,6 +8964,10 @@
             "description": "Spoken on the first idle timeout. Cascade speaks it verbatim; S2S has no TTS stage, so the model is asked to check in.",
             "default": "Are you still there?"
           },
+          "wait_reassurance": {
+            "$ref": "#/components/schemas/WaitReassuranceSchema",
+            "description": "What the agent may say while the caller waits on an async tool. Cascade, and an openai_live agent's client delegate"
+          },
           "interruption_enabled": {
             "type": "boolean",
             "title": "Interruption Enabled",
@@ -12857,6 +12861,28 @@
         "type": "object",
         "title": "VoicemailDetectionSchema",
         "description": "Voicemail detection for outbound calls."
+      },
+      "WaitReassuranceSchema": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Off unless turned on",
+            "default": false
+          },
+          "interval_secs": {
+            "type": "number",
+            "maximum": 300.0,
+            "minimum": 1.0,
+            "title": "Interval Secs",
+            "description": "Seconds of quiet, while the caller waits on the agent's work, before the model is asked whether to reassure them; again after each reassurance, or each choice to stay silent",
+            "default": 10.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "WaitReassuranceSchema",
+        "description": "What the agent may say while the caller waits on its work (#505).\n\nUser waiting is the silence after the agent's turn while an async tool\nit started is still running. After `interval_secs` of it the model is\nasked whether to reassure the caller \u2014 one short line in its own words,\nsuch as \"still pulling that up\" \u2014 or to stay silent. Never a step toward\nhanging up on the caller as `customer_silent`."
       }
     }
   }

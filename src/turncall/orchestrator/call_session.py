@@ -509,6 +509,14 @@ class CallSession:
             # consecutive silences, not silences per call.
             self._idle_strikes = 0
 
+        @aggregator.event_handler("on_user_waiting")  # type: ignore[misc]
+        async def _on_waiting(*_args: object) -> None:
+            # User waiting (#505): quiet while an async tool the caller waits
+            # on runs. pipecat times it on its own timer, armed only with
+            # `wait_reassurance` on, whose LLM extension answers it; it is
+            # never a strike, since `on_user_turn_idle` does not fire then.
+            logger.info("user_waiting", call_id=str(self.call_id))
+
         @aggregator.event_handler("on_user_turn_idle")  # type: ignore[misc]
         async def _on_idle(*_args: object) -> None:
             live = self._live_service()
