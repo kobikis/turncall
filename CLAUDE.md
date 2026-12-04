@@ -2297,7 +2297,9 @@ one target.
   went unjudged — is `errored`, its `error` `the judge gave no verdict: ...`
   with credentials masked (`result_mapping._masked`, pipecat's
   `redact_secrets` through `orchestrator/eval_services`), the transcript kept; the CLI exits 2. A real failure
-  beside it keeps the iteration `failed`.
+  beside it keeps the iteration `failed`. Like any errored iteration (a
+  harness timeout) it counts toward neither rate: passes beside it make the
+  run `passed`.
 - **Three snapshots per run**: `resolved_config`, `resolved_scenario`,
   `harness_config`. ADR-0017's rule one level out. `resolved_config` carries
   `resolved_skills` for an agent listing skills (#431), resolved once for the
