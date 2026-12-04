@@ -31,6 +31,7 @@ from turncall.orchestrator.deepgram_flux import (
     flux_turn_strategies,
     is_eager,
     is_flux,
+    owns_turn,
 )
 from turncall.orchestrator.knowledge_processor import (
     KnowledgeTool,
@@ -248,10 +249,9 @@ def _stt_model(provider: str, configured: str, language: str | None = "en") -> s
 
 
 def _flux_owns_turn(config: AgentConfig) -> bool:
-    """Whether the agent's STT decides when the caller's turn is over (#204)."""
-    return config.stt.provider == "deepgram" and is_flux(
-        _stt_model("deepgram", config.stt.model)
-    )
+    """Whether the agent's STT decides when the caller's turn is over: Flux,
+    unless the agent hands the turn to Smart Turn (#204, #503)."""
+    return owns_turn(config.stt, smart_turn_detection=config.smart_turn_detection)
 
 
 def _create_stt_service(
@@ -284,6 +284,7 @@ def _create_stt_service(
             },
             sample_rate=sample_rate,
             interruptions=config.interruption_enabled,
+            follows_smart_turn=not _flux_owns_turn(config),
         )
 
     if provider == "deepgram":
@@ -431,8 +432,9 @@ def _create_stt_stage(
 ) -> Any:
     """The call's STT: the service itself, or it and its backups (#223). Each
     entry is built as `stt` would be, so its model resolves on its own terms.
-    A group mixing Flux with other models never gets here: agent acceptance
-    refuses it (`deepgram_flux.mixes_flux`, #481)."""
+    A group whose members disagree on who ends the turn — Flux owning it beside
+    any other model — never gets here: agent acceptance refuses it
+    (`deepgram_flux.mixes_flux`, #481, #503)."""
     stt = _create_stt_service(config, credentials, sample_rate=sample_rate)
     if not config.stt.failover:
         return stt
@@ -1230,8 +1232,9 @@ def _build_vad_analyzer(
 
     Without Smart Turn nothing else decides the turn, so `silence_timeout_ms`
     keeps driving VAD there — including on S2S. Unless the STT is Deepgram
-    Flux, which decides the turn itself (#204): VAD stays at 0.2 then, deciding
-    nothing, as the point the latency observer measures from.
+    Flux owning the turn (#204): VAD stays at 0.2 then, deciding nothing, as
+    the point the latency observer measures from. A Flux model following Smart
+    Turn (#503) is Smart Turn's case.
     """
     from pipecat.audio.vad.vad_analyzer import VAD_STOP_SECS
 
@@ -1257,9 +1260,11 @@ def _build_turn_strategies(config: AgentConfig, *, smart_turn: bool) -> Any | No
     Returns None when the agent asked for neither, leaving Pipecat's defaults
     alone. `smart_turn=False` for S2S, which has no cascade turn analyzer.
 
-    A Deepgram Flux agent gets Flux's strategies instead, whatever
-    `smart_turn_detection` says: Flux decides the turn, and a Smart Turn stop
-    strategy beside it would only add a second wait after Flux's (#204).
+    A Deepgram Flux agent that owns the turn gets Flux's strategies instead:
+    Flux decides the turn, and a Smart Turn stop strategy beside it would only
+    add a second wait after Flux's (#204). One that follows Smart Turn (#503)
+    takes the ordinary path below: VAD starts the turn, Smart Turn ends it,
+    and Flux only finalizes its transcript on VAD's stop.
     """
     if smart_turn and _flux_owns_turn(config):
         return flux_turn_strategies(

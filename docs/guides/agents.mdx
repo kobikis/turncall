@@ -407,8 +407,9 @@ before the agent answers.
 
 For an agent whose callers mostly read out numbers, any of these removes it:
 
-- `stt.model: "flux-general-en"` — [Deepgram Flux](#deepgram-flux) decides the
-  turn from the transcript as well as the audio.
+- `stt.model: "flux-general-en"` with `smart_turn_detection: false` —
+  [Deepgram Flux](#deepgram-flux) decides the turn from the transcript as well
+  as the audio.
 - `smart_turn_detection: false` — the turn ends on `silence_timeout_ms` of
   silence alone. Lower that window with care: callers pause between digit
   groups.
@@ -417,7 +418,7 @@ For an agent whose callers mostly read out numbers, any of these removes it:
 
 ### Deepgram Flux
 
-Flux is Deepgram streaming STT that detects the end of the caller's turn
+Flux is Deepgram streaming STT that can detect the end of the caller's turn
 itself. Pick a `flux-*` model on the `deepgram` provider — same account, same
 key:
 
@@ -432,18 +433,39 @@ key:
 }
 ```
 
-Flux then owns end-of-turn: the turn ends when Flux reports it, and its start
-of turn is what interrupts the agent (unless `interruption_enabled` is false).
-Smart Turn is not run for a Flux agent whatever `smart_turn_detection` says —
-it would only wait again after Flux had decided — and `silence_timeout_ms` is
-not used. Tune Flux with its own `eot_threshold` (confidence needed to end a
-turn) and `eot_timeout_ms` (silence that ends one regardless) in `stt.extra`;
-`min_confidence` and `language_hints` (for `flux-general-multi`) go there too.
-Other keys are ignored. `stt.language` is not sent: `flux-general-en` is English
-and `flux-general-multi` detects the language.
+Who decides the turn is `smart_turn_detection`:
 
-`eager_eot_threshold` (at most `eot_threshold`, e.g. `0.5`) starts the reply
-early: when Flux predicts the turn is ending, the LLM starts answering, and the
+- **`false`: Flux owns end-of-turn.** The turn ends when Flux reports it, and
+  its start of turn is what interrupts the agent (unless `interruption_enabled`
+  is false). Smart Turn is not run — it would only wait again after Flux had
+  decided — and `silence_timeout_ms` is not used. Tune Flux with its own
+  `eot_threshold` (confidence needed to end a turn) and `eot_timeout_ms`
+  (silence that ends one regardless) in `stt.extra`.
+- **`true` (the default): Flux follows Smart Turn.** Flux only transcribes.
+  VAD and Smart Turn decide when the caller is done, as with any other STT,
+  and each time VAD hears the caller stop, Flux is asked for its final
+  transcript at once. Flux's `eot_threshold` is held at 1.0 so it never ends a
+  turn on its own (one in `stt.extra` is replaced); `eot_timeout_ms` still
+  applies.
+
+```json
+{
+  "stt": {"provider": "deepgram", "model": "flux-general-en"},
+  "smart_turn_detection": false
+}
+```
+
+`min_confidence` and `language_hints` (for `flux-general-multi`) go in
+`stt.extra` either way. Other keys are ignored. `stt.language` is not sent:
+`flux-general-en` is English and `flux-general-multi` detects the language.
+
+A Flux model that follows Smart Turn can share an `stt.failover` group with
+other models — Nova as Flux's backup, say — since every member's turns end the
+same way. A Flux model that owns the turn cannot (a 422): after a switch the
+other model's turns would have nothing to end them.
+
+`eager_eot_threshold` (at most `eot_threshold`, e.g. `0.5`) keeps the turn
+Flux's whatever `smart_turn_detection` says, and starts the reply early: when Flux predicts the turn is ending, the LLM starts answering, and the
 answer is held until Flux confirms the turn — or dropped if the caller keeps
 talking or the final transcript differs. The agent answers sooner by the gap
 between the two, at the price of one extra LLM request for every prediction
@@ -452,7 +474,8 @@ confirmed turn.
 
 Each turn's `metrics.turn` event (`GET /v1/calls/{id}/events?event_type=metrics.turn`)
 carries `turn_end_ms`, the time from the caller going quiet to the turn being
-called over — the number Flux shortens.
+called over — the number Flux shortens, and the one to compare when choosing
+between Flux's turn-taking and Smart Turn's.
 
 ## Callers Who Go Quiet
 

@@ -147,18 +147,25 @@ async def test_an_s2s_rule_on_a_cascade_agent_is_not_refused() -> None:
     await _accepted({"s2s": {"provider": "xai", "temperature": 0.5}})
 
 
-async def test_deepgram_flux_mixed_with_another_stt_is_refused() -> None:
-    refusal = await _refused(
-        {
-            "stt": {
-                "provider": "deepgram",
-                "model": "flux-general-en",
-                "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
-            }
-        }
-    )
+_FLUX_THEN_NOVA = {
+    "provider": "deepgram",
+    "model": "flux-general-en",
+    "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
+}
+
+
+async def test_deepgram_flux_owning_the_turn_mixed_with_another_stt_is_refused() -> (
+    None
+):
+    refusal = await _refused({"stt": _FLUX_THEN_NOVA, "smart_turn_detection": False})
 
     assert (refusal.field, refusal.reason) == ("stt.failover", MIXED_FLUX_GROUP)
+
+
+async def test_deepgram_flux_following_smart_turn_mixes_with_another_stt() -> None:
+    """#503: Smart Turn ends the turn on every member, so a switch strands
+    nothing."""
+    await _accepted({"stt": _FLUX_THEN_NOVA, "smart_turn_detection": True})
 
 
 async def test_an_eleven_realtime_session_longer_than_eleven_allows_is_refused() -> (

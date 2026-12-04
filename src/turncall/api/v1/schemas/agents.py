@@ -71,8 +71,6 @@ class STTConfigSchema(BaseModel):
     @model_validator(mode="after")
     def validate_failover_flat(self) -> "STTConfigSchema":
         _refuse_nested_failover(self.failover)
-        if mixes_flux(self):
-            raise ValueError(MIXED_FLUX_GROUP)
         return self
 
     @model_validator(mode="after")
@@ -777,8 +775,10 @@ class AgentConfigSchema(BaseModel):
     )
     smart_turn_detection: bool = Field(
         default=True,
-        description="Use ML-based turn detection (SmartTurnV3). Not used with a "
-        "Deepgram Flux STT model, which detects the end of the turn itself.",
+        description="Use ML-based turn detection (SmartTurnV3). On a Deepgram "
+        "Flux STT model, true has Smart Turn decide the turn while Flux "
+        "transcribes; false leaves the end of the turn to Flux. An "
+        "eager_eot_threshold keeps it Flux's either way.",
     )
     smart_turn_stop_secs: float = Field(
         default=1.0,
@@ -854,6 +854,16 @@ class AgentConfigSchema(BaseModel):
         )
         if problem:
             raise ValueError(problem)
+        return self
+
+    @model_validator(mode="after")
+    def validate_flux_group(self) -> "AgentConfigSchema":
+        # An agent-level rule since #503: whether a Flux member owns the turn
+        # is the agent's `smart_turn_detection`. Off S2S, as acceptance has it.
+        if self.pipeline_mode != "s2s" and mixes_flux(
+            self.stt, smart_turn_detection=self.smart_turn_detection
+        ):
+            raise ValueError(MIXED_FLUX_GROUP)
         return self
 
     @model_validator(mode="after")
