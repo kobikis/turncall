@@ -455,7 +455,9 @@ done, set `flux_turns` to `"smart_turn"` on the Flux entry:
 ```
 
 VAD and Smart Turn then end the turn as with any other STT, and each time VAD
-hears the caller stop, Flux is asked for its final transcript at once. Flux's
+hears the caller stop, Flux is asked for its final transcript. VAD waits 0.5 s
+of silence for that rather than Smart Turn's usual 0.2 s, whatever
+`silence_timeout_ms` says: asked sooner, Flux lost short utterances whole. Flux's
 `eot_threshold` is held at 1.0 so it never ends a turn on its own (one in
 `stt.extra` is replaced); `eot_timeout_ms` still applies. It needs
 `smart_turn_detection: true`, takes no `eager_eot_threshold` (the prediction is

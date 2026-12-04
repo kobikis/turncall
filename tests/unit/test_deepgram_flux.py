@@ -36,6 +36,7 @@ from pipecat.tests.utils import SleepFrame, run_test
 from tests.conftest import creds
 from turncall.config.settings import PipecatSettings
 from turncall.domain.models import AgentConfig, STTConfig
+from turncall.orchestrator.deepgram_flux import PIPELINE_VAD_STOP_SECS
 from turncall.orchestrator.pipeline_factory import (
     _build_turn_strategies,
     _build_vad_analyzer,
@@ -250,12 +251,15 @@ class TestFluxFollowsSmartTurn:
 
         assert not any(s._enable_interruptions for s in strategies.start)
 
-    def test_vad_gets_smart_turns_window(self) -> None:
+    def test_vad_waits_long_enough_for_flux_to_finalize(self) -> None:
+        """Each VAD stop finalizes Flux; at 0.2 s it lost short utterances
+        (call 1394fb27), so the window is 0.5 s whatever the agent's
+        `silence_timeout_ms` says."""
         analyzer = _build_vad_analyzer(
             _following(silence_timeout_ms=2000), sample_rate=8000, smart_turn=True
         )
 
-        assert analyzer._params.stop_secs == 0.2
+        assert analyzer._params.stop_secs == PIPELINE_VAD_STOP_SECS == 0.5
 
 
 # --- Behaviour: the processors create_pipeline builds, driven like Deepgram ---

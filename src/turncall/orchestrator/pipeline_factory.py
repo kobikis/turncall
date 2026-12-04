@@ -27,8 +27,10 @@ from turncall.domain.models import (
 )
 from turncall.orchestrator.avatar_stage import avatar_stage, s2s_avatar_stage
 from turncall.orchestrator.deepgram_flux import (
+    PIPELINE_VAD_STOP_SECS,
     create_flux_stt,
     flux_turn_strategies,
+    follows_smart_turn,
     is_eager,
     is_flux,
     owns_turn,
@@ -1228,7 +1230,8 @@ def _build_vad_analyzer(
     Without Smart Turn nothing else decides the turn, so `silence_timeout_ms`
     keeps driving VAD there — including on S2S. Unless Deepgram Flux owns the
     turn (#204, #503): VAD stays at 0.2 then, deciding nothing, as the point
-    the latency observer measures from.
+    the latency observer measures from. Flux following Smart Turn gets
+    `PIPELINE_VAD_STOP_SECS`, since each VAD stop finalizes it.
     """
     from pipecat.audio.vad.vad_analyzer import VAD_STOP_SECS
 
@@ -1238,6 +1241,10 @@ def _build_vad_analyzer(
         config.smart_turn_detection or owns_turn(config.stt)
     )
     stop_secs = VAD_STOP_SECS if decided_elsewhere else config.silence_timeout_ms / 1000
+    if smart_turn and follows_smart_turn(config.stt):
+        # Each VAD stop finalizes pipeline-driven Flux; at 0.2 s it lost
+        # short utterances (`PIPELINE_VAD_STOP_SECS`).
+        stop_secs = PIPELINE_VAD_STOP_SECS
     return silero_vad(
         sample_rate=sample_rate, stop_secs=stop_secs, pipecat_settings=pipecat_settings
     )

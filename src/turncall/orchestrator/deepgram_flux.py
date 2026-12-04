@@ -57,12 +57,26 @@ def is_flux(model: str) -> bool:
 # commits a turn only when asked (ForceEndTurn) or after `eot_timeout_ms`.
 PIPELINE_EOT_THRESHOLD = 1.0
 
+# Under `flux_turns: smart_turn`, the VAD stop window: each stop asks Flux to
+# finalize, and asked after 0.2 s of silence (Smart Turn's usual window) Flux
+# dropped short utterances whole. Measured 2026-12-04 replaying call
+# 1394fb27's caller audio through Flux, 11 utterances: at 0.2 s 9 transcripts,
+# two questions lost entirely, twice in a row; at 0.3 and 0.4 s 10, one lost
+# or cut to its last word; at 0.5 s all 11, twice, the same as Flux deciding
+# its own turns. Smart Turn still decides the turn, 0.3 s later.
+PIPELINE_VAD_STOP_SECS = 0.5
+
 
 FLUX_TURNS = ("flux", "smart_turn")
 
 
 def _on_flux(stt: Any) -> bool:
     return bool(stt.provider == "deepgram" and is_flux(stt.model))
+
+
+def follows_smart_turn(stt: Any) -> bool:
+    """Whether this STT config is Flux handed to Smart Turn (#503)."""
+    return _on_flux(stt) and stt.flux_turns == "smart_turn"
 
 
 def owns_turn(stt: Any) -> bool:
