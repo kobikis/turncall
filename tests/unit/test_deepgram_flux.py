@@ -1,11 +1,11 @@
 """Deepgram Flux owns end-of-turn (#204) — or follows Smart Turn (#503).
 
 A `flux-*` model on the `deepgram` provider is Flux: its own service on its own
-endpoint. With `smart_turn_detection: false` it is the STT that decides when
+endpoint. By default (`stt.flux_turns: flux`) it is the STT that decides when
 the caller's turn is over, and TurnCall's job is to let it — Smart Turn not
 stacked behind it, VAD not given the agent's `silence_timeout_ms` — and to keep
-measuring the turn in `metrics.turn`. With `true` it only transcribes: Smart
-Turn ends the turn, and VAD's stop asks Flux to finalize.
+measuring the turn in `metrics.turn`. With `flux_turns: smart_turn` it only
+transcribes: Smart Turn ends the turn, and VAD's stop asks Flux to finalize.
 
 The behavioural half drives the processors `create_pipeline` actually builds
 for a Flux agent with the messages Deepgram's socket sends, so it fails if the
@@ -52,13 +52,17 @@ FLUX = "flux-general-en"
 def _flux(**over: object) -> AgentConfig:
     """A Flux agent that owns the turn (#204), unless `over` says otherwise."""
     stt = over.pop("stt", None) or STTConfig(model=FLUX)
-    over.setdefault("smart_turn_detection", False)
     return AgentConfig(stt=stt, **over)  # type: ignore[arg-type]
 
 
 def _following(**over: object) -> AgentConfig:
     """A Flux agent whose turns Smart Turn decides (#503)."""
-    return _flux(smart_turn_detection=True, **over)
+    extra = over.pop("extra", {})
+    stt = STTConfig(model=FLUX, flux_turns="smart_turn", extra=extra)  # type: ignore[arg-type]
+    return _flux(stt=stt, **over)
+
+
+SMART_TURN = STTConfig(model=FLUX, flux_turns="smart_turn")
 
 
 def _service(config: AgentConfig) -> DeepgramFluxSTTService:
@@ -148,10 +152,16 @@ class TestTheService:
 
 
 class TestTheTurnIsFluxs:
-    def test_smart_turn_is_not_stacked_behind_flux(self) -> None:
+    @pytest.mark.parametrize("smart_turn_detection", [True, False])
+    def test_smart_turn_is_not_stacked_behind_flux(
+        self, smart_turn_detection: bool
+    ) -> None:
         """A Flux agent that owns the turn must not get a second end-of-turn
-        wait after Flux's."""
-        strategies = _build_turn_strategies(_flux(), smart_turn=True)
+        wait after Flux's — whatever `smart_turn_detection` says: it defaults
+        to true, and every Flux agent stored before #503 holds it."""
+        strategies = _build_turn_strategies(
+            _flux(smart_turn_detection=smart_turn_detection), smart_turn=True
+        )
 
         assert [type(s).__name__ for s in strategies.start] == [
             "ExternalUserTurnStartStrategy"
@@ -168,18 +178,9 @@ class TestTheTurnIsFluxs:
 
         assert strategies.start[0]._enable_interruptions is enabled
 
-    @pytest.mark.parametrize("smart_turn_detection", [True, False])
-    def test_an_eager_agent_answers_the_prediction(
-        self, smart_turn_detection: bool
-    ) -> None:
-        """The prediction is Flux's end of turn, so it keeps the turn Flux's
-        whatever `smart_turn_detection` says — the default (true) included,
-        which an eager agent written before #503 holds."""
+    def test_an_eager_agent_answers_the_prediction(self) -> None:
         strategies = _build_turn_strategies(
-            _flux(
-                stt=STTConfig(model=FLUX, extra={"eager_eot_threshold": 0.5}),
-                smart_turn_detection=smart_turn_detection,
-            ),
+            _flux(stt=STTConfig(model=FLUX, extra={"eager_eot_threshold": 0.5})),
             smart_turn=True,
         )
 
@@ -208,7 +209,7 @@ class TestTheTurnIsFluxs:
 
 
 class TestFluxFollowsSmartTurn:
-    """`smart_turn_detection: true` (#503): Smart Turn ends the turn, Flux
+    """`stt.flux_turns: smart_turn` (#503): Smart Turn ends the turn, Flux
     transcribes and finalizes on VAD's stop."""
 
     def test_the_service_is_pipeline_driven(self) -> None:
@@ -221,11 +222,7 @@ class TestFluxFollowsSmartTurn:
         """`eot_threshold` pinned at 1.0, an agent's own value replaced;
         `eot_timeout_ms` still reaches Flux."""
         service = _service(
-            _following(
-                stt=STTConfig(
-                    model=FLUX, extra={"eot_threshold": 0.7, "eot_timeout_ms": 3000}
-                )
-            )
+            _following(extra={"eot_threshold": 0.7, "eot_timeout_ms": 3000})
         )
 
         url = _connection_url(service)
@@ -259,16 +256,6 @@ class TestFluxFollowsSmartTurn:
         )
 
         assert analyzer._params.stop_secs == 0.2
-
-    def test_an_eager_threshold_keeps_the_turn_fluxs(self) -> None:
-        """pipecat refuses the prediction beside pipeline-driven turns; the
-        agent that asked for it gets Flux's turns, not a build that raises."""
-        service = _service(
-            _following(stt=STTConfig(model=FLUX, extra={"eager_eot_threshold": 0.5}))
-        )
-
-        assert not service._vad_force_turn_endpoint
-        assert service.eager_end_of_turn_enabled
 
 
 # --- Behaviour: the processors create_pipeline builds, driven like Deepgram ---
@@ -501,7 +488,7 @@ async def test_smart_turn_ends_the_turn_and_flux_finalizes_it(mocker) -> None:
             _Marker(),
         ],
         sent=sent,
-        smart_turn_detection=True,
+        stt=SMART_TURN,
     )
 
     assert {"type": "ForceEndTurn"} in sent
@@ -528,7 +515,7 @@ async def test_flux_alone_no_longer_ends_the_turn(mocker) -> None:
             SleepFrame(0.3),
             _Marker(),
         ],
-        smart_turn_detection=True,
+        stt=SMART_TURN,
     )
 
     # The pipeline's end flushes the open turn, so only what came before the
@@ -543,7 +530,7 @@ async def test_flux_proposes_no_turn_of_its_own(mocker) -> None:
     down = await _drive(
         mocker,
         [_Server("StartOfTurn"), SleepFrame(0.2)],
-        smart_turn_detection=True,
+        stt=SMART_TURN,
     )
 
     assert not any(isinstance(f, InterruptionFrame) for f in down)
@@ -572,7 +559,7 @@ async def test_metrics_turn_records_the_turn_end_smart_turn_decided(mocker) -> N
             SleepFrame(0.1),
         ],
         observers=[recorder.observer],
-        smart_turn_detection=True,
+        stt=SMART_TURN,
     )
 
     [turn] = written

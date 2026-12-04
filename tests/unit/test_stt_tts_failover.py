@@ -46,15 +46,15 @@ from turncall.orchestrator.pipeline_factory import (
 _AUDIO = b"\x00\x01" * 160
 
 
-def _with_eager_flux(stt: dict) -> dict:
-    """`stt` with Flux's predicted end of turn asked for on its Flux member."""
-    eager = {"extra": {"eager_eot_threshold": 0.5}}
+def _smart_turn_flux(stt: dict) -> dict:
+    """`stt` with its Flux entry handed to Smart Turn (#503)."""
+    flux = {"flux_turns": "smart_turn"}
     if stt.get("model", "").startswith("flux"):
-        return {**stt, **eager}
+        return {**stt, **flux}
     return {
         **stt,
         "failover": [
-            {**entry, **eager} if entry.get("model", "").startswith("flux") else entry
+            {**entry, **flux} if entry.get("model", "").startswith("flux") else entry
             for entry in stt["failover"]
         ],
     }
@@ -382,14 +382,12 @@ class TestValidation:
                 stt={
                     "failover": [{"provider": "deepgram", "model": "flux-general-en"}]
                 },
-                smart_turn_detection=False,
             )
         both_flux = AgentConfigSchema(
             stt={
                 "model": "flux-general-en",
                 "failover": [{"provider": "deepgram", "model": "flux-general-multi"}],
             },
-            smart_turn_detection=False,
         )
         assert len(both_flux.stt.failover) == 1
 
@@ -399,9 +397,9 @@ class TestValidation:
         config = AgentConfigSchema(
             stt={
                 "model": "flux-general-en",
+                "flux_turns": "smart_turn",
                 "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
             },
-            smart_turn_detection=True,
         )
         assert config.stt.failover[0].model == "nova-3-general"
 
@@ -517,23 +515,15 @@ class TestBuild:
         ],
         ids=["flux-then-nova", "nova-then-flux", "flux-then-openai"],
     )
-    @pytest.mark.parametrize(
-        "turn",
-        [
-            {"smart_turn_detection": False},
-            # The prediction keeps the turn Flux's whatever Smart Turn says.
-            {"smart_turn_detection": True, "eager": True},
-        ],
-        ids=["flux-owns", "eager-flux-owns"],
-    )
-    def test_a_mixed_flux_group_never_runs(self, stt: dict, turn: dict) -> None:
+    @pytest.mark.parametrize("smart_turn_detection", [True, False])
+    def test_a_mixed_flux_group_never_runs(
+        self, stt: dict, smart_turn_detection: bool
+    ) -> None:
         """Either direction, and whichever way the config arrived: a stored
         agent is refused at the API (422), a call-init inline agent by agent
-        acceptance at call-init, in the same words (#481) — whenever its Flux
-        member owns the turn (#503)."""
-        if turn.get("eager"):
-            stt = _with_eager_flux(stt)
-        config = {"stt": stt, "smart_turn_detection": turn["smart_turn_detection"]}
+        acceptance at call-init, in the same words (#481) — while its Flux
+        member owns the turn, whatever `smart_turn_detection` says (#503)."""
+        config = {"stt": stt, "smart_turn_detection": smart_turn_detection}
         with pytest.raises(ValidationError, match="Flux"):
             AgentConfigSchema.model_validate(config)
         refused = refusal(config)
@@ -558,7 +548,7 @@ class TestBuild:
         is built pipeline-driven, so a switch keeps Smart Turn's turns."""
         from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
 
-        raw = {"stt": stt, "smart_turn_detection": True}
+        raw = {"stt": _smart_turn_flux(stt)}
         AgentConfigSchema.model_validate(raw)
         config = accepted(raw).config
         group = _create_stt_stage(config, creds(deepgram="dg"), sample_rate=8000)

@@ -8982,7 +8982,7 @@
           "smart_turn_detection": {
             "type": "boolean",
             "title": "Smart Turn Detection",
-            "description": "Use ML-based turn detection (SmartTurnV3). On a Deepgram Flux STT model, true has Smart Turn decide the turn while Flux transcribes; false leaves the end of the turn to Flux. An eager_eot_threshold keeps it Flux's either way.",
+            "description": "Use ML-based turn detection (SmartTurnV3). Not used with a Deepgram Flux STT model, which detects the end of the turn itself, unless its stt.flux_turns is smart_turn.",
             "default": true
           },
           "smart_turn_stop_secs": {
@@ -11662,6 +11662,16 @@
             "type": "array",
             "maxItems": 5,
             "title": "Failover"
+          },
+          "flux_turns": {
+            "type": "string",
+            "enum": [
+              "flux",
+              "smart_turn"
+            ],
+            "title": "Flux Turns",
+            "description": "Deepgram Flux (flux-*) only: who ends the caller's turn. `flux` (the default) leaves it to Flux; `smart_turn` has Smart Turn decide while Flux transcribes, and needs smart_turn_detection: true and no eager_eot_threshold.",
+            "default": "flux"
           }
         },
         "type": "object",
