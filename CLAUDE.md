@@ -2644,7 +2644,9 @@ or None, on which it pushes a silent `LLMMarkerResponseFrame` upstream so the
 waiting interval starts over. A spoken line is appended to the delegate's
 context as its assistant message. Dropped when the delegation asked about is
 over or answered, or the call is ending. Reads the parent's `_prompt` and
-`_silent_mark`. `tests/unit/test_delegate_wait_reassurance.py` runs the
+`_silent_mark` and pipecat's `_current_delegation` and delegate backend,
+pinned with the `StartFrame` drop by `test_delegate_wait_reassurance.py`'s
+canaries. `tests/unit/test_delegate_wait_reassurance.py` runs the
 factory's aggregator and live service under pipecat's worker runner with the
 real `BackendLLMWorker` and a scripted delegate model;
 `tests/live/test_live_openai_live_wait_reassurance.py` (OpenAI key).
