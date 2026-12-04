@@ -40,6 +40,12 @@ on WebRTC, which did not send one).
 
 ## Fixed
 
+- **A failed call's `error.raised` says what the provider said.** When the
+  speech framework gave up on a provider in its own words, the event kept
+  only those ("Max consecutive failures (3) reached") and lost the provider's
+  reason, such as the model Gemini could not find. It now carries both, and
+  every provider error that ends a call names its `provider`, not only a
+  refused key. See [When a call fails](/guides/post-call-analysis#when-a-call-fails).
 - **A voice that fails while it is a reply ahead now loses nothing.** When an
   agent's TTS was written off for a reply with no audio and its backup took
   over, a reply the first voice had already been handed could be lost, or

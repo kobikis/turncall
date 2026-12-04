@@ -221,6 +221,7 @@ class TestProviderError:
     def _frame(*, usable: bool, fatal: bool = False):
         return SimpleNamespace(
             error="Error connecting: HTTP 401",
+            exception=None,
             fatal=fatal,
             processor=SimpleNamespace(is_usable=usable),
             category=None,
@@ -366,6 +367,7 @@ async def test_a_rejected_key_names_its_provider() -> None:
     processor = stt_class()
     frame = SimpleNamespace(
         error="Deepgram rejected the connection (status 401)",
+        exception=None,
         fatal=False,
         processor=processor,
         category=ErrorCategory.AUTHENTICATION,

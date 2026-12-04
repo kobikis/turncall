@@ -384,7 +384,7 @@ class CallSession:
         """Record an error that ends the pipeline, so the call is finalized as
         failed with the reason on its event log (ADR-0008)."""
         processor = frame.processor
-        noted = f"{processor}: {readable_error(frame.error)}"
+        noted = f"{processor}: {frame_error(frame)}"
         if (
             noted not in self.pipeline_errors
             and len(self.pipeline_errors) < _MAX_PIPELINE_ERRORS
@@ -410,16 +410,20 @@ class CallSession:
             return
         if not (frame.fatal or (processor is not None and not processor.is_usable)):
             return
-        error = readable_error(frame.error)
         provider = provider_of(processor)
         if provider and frame.category in _KEY_REFUSED:
             # A key that is there but wrong (a missing one never gets this far).
-            error = f"The {provider} API key was rejected: {error}"
+            error = (
+                f"The {provider} API key was rejected: {readable_error(frame.error)}"
+            )
             await self._record_error(
                 str(processor), error, provider=provider, key_rejected=True
             )
             return
-        await self._record_error(str(processor), error)
+        # The vendor, whatever the stage is called (a TurnCall subclass's
+        # name, `HandoffGeminiLive#0`), so a console can say whose it is (#520).
+        named = {"provider": provider} if provider else {}
+        await self._record_error(str(processor), frame_error(frame), **named)
 
     def _watch_failover(self) -> None:
         """Record each provider failover (#222, #223): a `provider.failover`
@@ -744,6 +748,22 @@ def provider_of(processor: object) -> str | None:
 def readable_error(error: object) -> str:
     """An error as the call's event log keeps it: the reason, not the request."""
     return _REQUEST_HEADERS.sub("", str(error))[:500]
+
+
+def frame_error(frame: ErrorFrame) -> str:
+    """What an `ErrorFrame` says, with the provider's reason when pipecat
+    wrapped it (#520).
+
+    pipecat's message can be its own sentence, with the provider's on the
+    exception: Gemini Live gives up with "Max consecutive failures (3)
+    reached", Gemini's 1008 close reason (the model it cannot find) only on
+    `frame.exception`. Both, then, unless the message already says it.
+    """
+    error = str(frame.error)
+    reason = str(frame.exception or "")
+    if reason and reason not in error:
+        error = f"{error}: {reason}"
+    return readable_error(error)
 
 
 async def log_call_event(
