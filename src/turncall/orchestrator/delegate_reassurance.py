@@ -32,26 +32,38 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from loguru import logger
 from pipecat.frames.frames import (
+    BackgroundWorkFinishedFrame,
+    BackgroundWorkStartedFrame,
     Frame,
     InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
+    LLMMarkerResponseFrame,
     LLMMessagesAppendFrame,
     LLMTextFrame,
     StartFrame,
     UserWaitingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
-from pipecat.turns.wait_reassurance.llm_extension import WaitReassuranceLLMExtension
+from pipecat.turns.wait_reassurance.llm_extension import (
+    WAIT_REASSURANCE_SILENT_MARK,
+    WaitReassuranceLLMExtension,
+)
 from pipecat.workers.llm.backend_llm_worker import SPOKEN_MARK
+
+from turncall.orchestrator.llm_failover import failover_members
 
 # Where a reply's spoken part starts: the first line opening with the mark,
 # as the worker reads its turns.
 _SPOKEN_LINE = re.compile(rf"(?m)^[ \t]*{re.escape(SPOKEN_MARK)}[ \t]*")
 
 Decided = Callable[[str | None], Awaitable[None]]
+
+# The background work a run of client delegations is announced as.
+DELEGATION_WORK = "openai_live_delegation"
 
 
 class DelegateWaitReassurance(WaitReassuranceLLMExtension):
@@ -170,16 +182,109 @@ def spoken_line(reply: str, silent_mark: str) -> str | None:
 
 def delegate_extensions(llm: Any) -> list[DelegateWaitReassurance]:
     """The delegate's extensions, one per failover member, if it reassures."""
-    members = getattr(llm, "llms", None) or [llm]
-    found = (m.get_extension(DelegateWaitReassurance) for m in members)
+    found = (m.get_extension(DelegateWaitReassurance) for m in failover_members(llm))
     return [e for e in found if e is not None]
 
 
-def wire_delegate_reassurance(live: Any, delegate: Any) -> None:
-    """Join a reassuring delegate to the live service that relays it."""
-    extensions = delegate_extensions(delegate.llm)
+def wire_delegate_reassurance(live: Any, delegate: Any | None, settings: Any) -> float:
+    """Join a reassuring delegate, if the call has one, to the live service
+    that relays it.
+
+    Returns the S2S user aggregator's `user_waiting_timeout`: `settings` (the
+    agent's `wait_reassurance`) interval when the delegate reassures, else 0,
+    off. Timed there, in front of gpt-live-1, since the delegate's extension
+    sits in a worker outside the call's pipeline.
+    """
+    extensions = delegate_extensions(delegate.llm) if delegate is not None else []
     if not extensions:
-        return
+        return 0
     for extension in extensions:
         extension.on_decided = live.relay_reassurance
     live.reassure_while_delegating()
+    return settings.interval_secs
+
+
+class ReassuranceRelay:
+    """The live service's side of a reassuring delegate.
+
+    It announces each run of client delegations as background work, so the
+    call's user aggregator times the caller's silence as user waiting; hands
+    that wait to the delegate while a delegation is current; and has what the
+    delegate decided said, as commentary, or starts the wait over.
+
+    `live` is the `DelegationTrackingLiveService` holding it, read through its
+    `current_delegation`, `delegate_backend`, `ending`, `delegating` and
+    `say_for`.
+    """
+
+    def __init__(self, live: Any) -> None:
+        self._live = live
+        # Whether a run of client delegations is announced as background
+        # work, and the delegation the delegate was last asked about.
+        self._announced = False
+        self._asked_about: str | None = None
+
+    async def delegation_created(self) -> None:
+        if not self._announced:
+            self._announced = True
+            await self._live.broadcast_frame(
+                BackgroundWorkStartedFrame, work_id=DELEGATION_WORK
+            )
+
+    async def none_left(self) -> None:
+        """No client delegation is running or waiting any more."""
+        if self._announced:
+            self._announced = False
+            await self._live.broadcast_frame(
+                BackgroundWorkFinishedFrame, work_id=DELEGATION_WORK
+            )
+
+    async def caller_waiting(self, quiet_secs: float) -> None:
+        """The caller has waited `interval_secs` on a delegation: the delegate decides."""
+        live = self._live
+        current = live.current_delegation
+        backend = live.delegate_backend
+        if live.ending:
+            return
+        if current is None or not hasattr(backend, "queue_frame"):
+            # Waiting behind nothing it can ask about yet: start over.
+            if live.delegating:
+                await self._restart_wait()
+            return
+        self._asked_about = current.id
+        await backend.queue_frame(UserWaitingFrame(quiet_secs=quiet_secs))
+
+    async def decided(self, line: str | None) -> None:
+        """The delegate's decision: `line` to say, as commentary, or silence.
+
+        Dropped when the delegation it was asked about is over or answered,
+        or the call is ending. Not an answer: `answered` stays as it was.
+        """
+        live = self._live
+        current = live.current_delegation
+        asked, self._asked_about = self._asked_about, None
+        if live.ending:
+            return
+        if (
+            line
+            and current is not None
+            and current.id == asked
+            and not current.answered
+        ):
+            logger.info("wait_reassurance: relaying the delegate's line")
+            await live.say_for(current.id, line)
+            # gpt-live-1 speaking it starts the interval over.
+            return
+        logger.info("wait_reassurance: nothing to relay (silence, or too late)")
+        if live.delegating:
+            await self._restart_wait()
+
+    async def _restart_wait(self) -> None:
+        """Start the call's waiting interval over, as a reply left unspoken does."""
+        mark = WAIT_REASSURANCE_SILENT_MARK
+        await self._live.push_frame(
+            LLMMarkerResponseFrame(
+                raw=mark, marker=mark, kind="silent", markers=[mark]
+            ),
+            FrameDirection.UPSTREAM,
+        )

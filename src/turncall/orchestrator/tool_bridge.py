@@ -14,7 +14,7 @@ import dataclasses
 import json
 import time
 import weakref
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
@@ -30,11 +30,17 @@ from turncall.orchestrator.handoff_acceptance import (
     not_prepared,
     not_prepared_result,
 )
+from turncall.orchestrator.llm_failover import failover_members
 from turncall.orchestrator.procedure_escalation import run_move
 from turncall.orchestrator.procedures import (
     leave_procedures,
     running_procedures,
     with_step_followup,
+)
+from turncall.orchestrator.tool_cancels import (
+    CANCELLED_RESULT,
+    record_cancels,
+    stopped_is_recorded,
 )
 from turncall.services import call_control
 from turncall.services.skills import LOAD_SKILL
@@ -120,37 +126,31 @@ async def _log_tool_result(
         logger.exception("tool_event_log_error")
 
 
-# What a stopped call's row and `tool.result` carry: it never answered.
-_CANCELLED_RESULT = json.dumps({"cancelled": True})
-
-
-async def _stopped_is_recorded(
-    work: Any,
+def _record_stopped(
     call_context: CallContext,
     function_name: str,
     args: dict[str, Any],
     started: float,
-) -> str:
-    """Await a tool's work; one stopped while it ran is recorded `cancelled`
-    (#504) and stopped all the same. Pipecat stops a call by cancelling its
-    handler: the model calling `cancel_<name>`, the caller talking over a sync
-    tool, the call ending. Without this the call left no row at all."""
-    try:
-        return await work
-    except asyncio.CancelledError:
-        if call_context.records:
-            latency_ms = int((time.perf_counter() - started) * 1000)
-            _spawn(
-                _log_tool_result(
-                    call_context,
-                    function_name,
-                    args,
-                    _CANCELLED_RESULT,
-                    latency_ms,
-                    status=ToolExecutionStatus.CANCELLED,
-                )
+) -> Callable[[], None]:
+    """What a webhook or MCP call stopped while it ran leaves (#504): a
+    `cancelled` row, off the critical path (`tool_cancels`)."""
+
+    def record() -> None:
+        if not call_context.records:
+            return
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        _spawn(
+            _log_tool_result(
+                call_context,
+                function_name,
+                args,
+                CANCELLED_RESULT,
+                latency_ms,
+                status=ToolExecutionStatus.CANCELLED,
             )
-        raise
+        )
+
+    return record
 
 
 async def _execute_webhook_tool(
@@ -271,25 +271,33 @@ def _with_followup(params: Any, call_context: CallContext, name: str) -> Any:
     return followed_params
 
 
-def recorded_tool(
-    name: str | None,
-    handler: Any,
-    call_context: CallContext,
-    *,
-    never_mocked: bool = False,
-) -> Any:
-    """A tool registered outside `register_tools` — `query_knowledge`, the
-    cancel tools — logged and recorded as one of them: a `tool_invocations` row
-    and `tool.result`, and mocked in an eval like them (#71). Without it a
-    knowledge search on a call left no trace anywhere but an LLM trace span,
-    and read as the agent never having looked.
+def recorded_tool(name: str, handler: Any, call_context: CallContext) -> Any:
+    """A tool registered outside `register_tools` — `query_knowledge` — logged
+    and recorded as one of them: a `tool_invocations` row and `tool.result`,
+    and mocked in an eval like them (#71). Without it a knowledge search on a
+    call left no trace anywhere but an LLM trace span, and read as the agent
+    never having looked."""
+    return _recorded(handler, call_context, named=lambda _params: name, mocked=True)
 
-    `name` None: the name the model called, for one handler behind several
-    tools. `never_mocked`: an eval runs it whatever its mocks say and records
-    it `applied`, as `load_skill` and `move_to_step`."""
+
+def recorded_cancel_tool(handler: Any, call_context: CallContext) -> Any:
+    """Pipecat's handler for every `cancel_<name>` tool (#504), recorded like
+    `recorded_tool` under the name the model called. Never mocked: an eval runs
+    it and records it `applied`, as `load_skill` and `move_to_step`, since a
+    cancel changes only the call under test."""
+    return _recorded(
+        handler, call_context, named=lambda params: params.function_name, mocked=False
+    )
+
+
+def _recorded(
+    handler: Any, call_context: CallContext, *, named: Any, mocked: bool
+) -> Any:
+    """`handler` logged and recorded; `named(params)` is the tool's name, and
+    `mocked` whether an eval's mocks may answer it."""
 
     async def run(params: Any) -> None:
-        tool = name or params.function_name
+        tool = named(params)
         logger.info(
             "Tool called: {tool} for call {call_id}",
             tool=tool,
@@ -299,18 +307,16 @@ def recorded_tool(
         followed_params = _with_followup(params, call_context, tool)
         # Ahead of the search, as `register_tools` does: under `mock_only` an
         # unmocked search is refused, never run against the real knowledge base.
-        mocked = (
-            None if never_mocked else intercept(call_context.tool_mocks, tool, args)
-        )
-        if mocked is not None:
-            await followed_params.result_callback(mocked)
+        mock = intercept(call_context.tool_mocks, tool, args) if mocked else None
+        if mock is not None:
+            await followed_params.result_callback(mock)
             return
         started = time.perf_counter()
 
         async def deliver(result: Any, *rest: Any, **kwargs: Any) -> None:
             await followed_params.result_callback(result, *rest, **kwargs)
             text = tool_text(result)
-            if call_context.tool_mocks is not None and never_mocked:
+            if call_context.tool_mocks is not None and not mocked:
                 call_context.tool_mocks.record(tool, args, text, outcome=APPLIED)
             elif call_context.tool_mocks is not None:
                 # A `live` eval: the search really ran, and the run says so.
@@ -323,34 +329,6 @@ def recorded_tool(
         await handler(dataclasses.replace(params, result_callback=deliver))
 
     return run
-
-
-# Set on an extension whose cancel tools `record_cancels` already records.
-_RECORDS_CANCELS = "_turncall_records_cancels"
-
-
-def record_cancels(llm: Any, call_context: CallContext) -> None:
-    """Record the model's `cancel_<name>` calls as invocations of their own
-    (#504), and run them in an eval whatever its mocks say: a cancel changes
-    only the call under test.
-
-    Pipecat's `AsyncToolLLMExtension` owns the cancel tools: it registers one
-    per cancellable tool, with its `_cancel` method as the handler, read again
-    each time it builds them. So the handler is wrapped on the instance before
-    the first cancellable tool is registered, and every cancel tool it builds
-    runs through `recorded_tool`. A private method:
-    `tests/unit/test_cancellable_tools.py` fails when pipecat moves it.
-    """
-    from pipecat.services.async_tool_llm_extension import AsyncToolLLMExtension
-
-    for member in getattr(llm, "llms", None) or [llm]:
-        extension = member.get_extension(AsyncToolLLMExtension)
-        if extension is None or getattr(extension, _RECORDS_CANCELS, False):
-            continue
-        extension._cancel = recorded_tool(
-            None, extension._cancel, call_context, never_mocked=True
-        )
-        setattr(extension, _RECORDS_CANCELS, True)
 
 
 # Built-ins that end the call they run on. They record the end and leave the
@@ -772,7 +750,7 @@ def drop_config_tools(llm: Any, *, keep: Sequence[ToolDefinition]) -> None:
     """
     kept = {t.name for t in keep}
     gone = _CONFIG_TOOLS.get(llm, frozenset()) - kept
-    for member in getattr(llm, "llms", None) or [llm]:
+    for member in failover_members(llm):
         for name in gone:
             if member.has_function(name):
                 member.unregister_function(name)
@@ -896,20 +874,14 @@ def _register_single_tool(
             and call_context.mcp_manager is not None
             and call_context.mcp_manager.is_mcp_tool(function_name)
         ):
-            result = await _stopped_is_recorded(
+            result = await stopped_is_recorded(
                 call_context.mcp_manager.call_tool(function_name, args),
-                call_context,
-                function_name,
-                args,
-                started,
+                _record_stopped(call_context, function_name, args, started),
             )
         else:
-            result = await _stopped_is_recorded(
+            result = await stopped_is_recorded(
                 _execute_webhook_tool(tool_def, args, call_context),
-                call_context,
-                function_name,
-                args,
-                started,
+                _record_stopped(call_context, function_name, args, started),
             )
 
         # Hand the result back to the LLM immediately — the model is waiting on
@@ -945,7 +917,7 @@ def _register_single_tool(
     # Acceptance refuses it on a sync tool; pipecat would only warn.
     cancellable = is_async and tool_def.cancellable
     if cancellable:
-        record_cancels(llm, call_context)
+        record_cancels(llm, lambda cancel: recorded_cancel_tool(cancel, call_context))
     llm.register_function(
         tool_def.name,
         handler,

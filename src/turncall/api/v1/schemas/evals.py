@@ -31,6 +31,7 @@ from turncall.evals.scenario import (
     validate,
 )
 from turncall.evals.transcription import check as check_transcription
+from turncall.evals.transcription import warnings as transcription_warnings
 from turncall.services.tool_mocks import encode_mock
 
 # A mock is keyed by tool name. Permissive on shape because an MCP server names
@@ -217,6 +218,7 @@ class EvalScenarioResponse(BaseModel):
         found = [
             *assertion_warnings(self.definition, name=self.name),
             *retiring_model_warnings(self.definition, self.judge, self.simulator),
+            *transcription_warnings(self.definition),
         ]
         return self.model_copy(update={"warnings": found}) if found else self
 

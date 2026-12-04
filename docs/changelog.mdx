@@ -21,7 +21,10 @@ on WebRTC, which did not send one).
   {"provider": "deepgram"}` on a scenario, or
   `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` for the platform. Moonshine stays
   the default. A run transcribed differently from the scenario's last one
-  carries `judge_changed`. See [Evals](/guides/evals#who-transcribes-the-agent).
+  carries `judge_changed`. A scenario whose `judge.transcription.service` no
+  audio run can build is kept and warned about (`transcription_unbuildable`),
+  unless its judge is audio. See
+  [Evals](/guides/evals#who-transcribes-the-agent).
 - **Cancellable async tools**: an async tool marked `cancellable: true` gives
   the model a `cancel_<name>` tool while it runs, so a caller who changes
   their mind has the lookup dropped. The stopped call's invocation ends
@@ -55,6 +58,8 @@ on WebRTC, which did not send one).
   done while Flux transcribes (with `smart_turn_detection: true`), and such an
   entry may share an `stt.failover` group with other models. Existing Flux
   agents are unchanged: the default, `"flux"`, keeps Flux deciding the turn.
+  On a speech-to-speech agent, which has no STT stage, the field does nothing,
+  and the agent read says so (`flux_turns_ignored_on_s2s`).
 - **pipecat 1.17**: the speech framework moves from 1.16 to 1.17. Nothing in
   the API or agent config changes. When a caller talks over the agent, the
   words the agent had said before the barge-in stay with the reply they were

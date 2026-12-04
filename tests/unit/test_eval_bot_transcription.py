@@ -110,7 +110,6 @@ class TestTheBlockIsCheckedAtTheApi:
             ({"provider": "deepgram", "service": "moonshine"}, "both a provider"),
             ({"provider": "deepgram", "api_key": "dg"}, "not api_key"),
             ({"provider": "deepgram", "language": "klingon"}, "not a language code"),
-            ({"service": "deepgram"}, "a hosted transcriber is a provider"),
         ],
     )
     def test_a_block_no_run_could_build_is_refused(self, block, says) -> None:
@@ -119,6 +118,31 @@ class TestTheBlockIsCheckedAtTheApi:
                 name="hears",
                 definition={"turns": TURNS, "judge": {"transcription": block}},
             )
+
+    def test_an_unknown_service_on_an_audio_judge_is_refused(self) -> None:
+        """Every run of it builds the block, so none ever ran."""
+        with pytest.raises(ValidationError, match="a hosted transcriber is a provider"):
+            CreateEvalScenarioRequest(
+                name="hears",
+                definition={
+                    "turns": TURNS,
+                    "judge": {"modality": "audio", "transcription": {"service": "x"}},
+                },
+            )
+
+    def test_an_unknown_service_otherwise_is_kept_and_warned_about(self) -> None:
+        """A text run never reads the block, so a definition stored before
+        #502 may have run: accepted, the read warns, a text run still parses,
+        and an audio run errors naming the block."""
+        definition = {"turns": TURNS, "judge": {"transcription": {"service": "x"}}}
+        CreateEvalScenarioRequest(name="hears", definition=definition)
+
+        [warning] = transcription.warnings(definition)
+        assert warning["code"] == "transcription_unbuildable"
+        assert "audio run" in warning["message"]
+        assert _transcriber(definition, modality=EvalModality.TEXT) is None
+        with pytest.raises(ScenarioError, match="is not one pipecat builds"):
+            _transcriber(definition)
 
     @pytest.mark.parametrize(
         "block",

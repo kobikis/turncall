@@ -38,6 +38,7 @@ from turncall.evals import scenario as scenario_mod
 from turncall.evals.harness import run_iteration
 from turncall.evals.runner import ResolvedTarget
 from turncall.orchestrator import delegation_events
+from turncall.services.llm_models import resolve_llm_model
 from turncall.services.tool_mocks import ToolMocks
 
 pytestmark = [pytest.mark.live, pytest.mark.asyncio]
@@ -318,8 +319,10 @@ async def test_a_client_delegate_with_a_rejected_key_fails_over(
         agent_errors=agent_errors,
     )
 
+    # The primary is the house model, whichever that is now (#458).
+    primary = resolve_llm_model("openai", "")
     assert any(
-        "llm failed over from openai/gpt-4o-mini to openai/gpt-4.1-mini" in e
+        f"llm failed over from openai/{primary} to openai/gpt-4.1-mini" in e
         for e in agent_errors
     ), agent_errors
     assert [c["tool_name"] for c in mocks.calls] == ["check_hours"], agent_errors

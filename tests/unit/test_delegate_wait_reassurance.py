@@ -340,3 +340,72 @@ def test_every_delegate_member_reassures_through_the_live_service(
     assert len(extensions) == (2 if reassure else 0)
     assert all(e.on_decided == live.relay_reassurance for e in extensions)
     assert aggregator._params.user_waiting_timeout == (4 if reassure else 0)
+
+
+# --- pipecat's surface the delegate's reassurance reads (#521 review) ---------
+
+
+def test_pipecats_extension_surface_is_still_there() -> None:
+    """`DelegateWaitReassurance` reads its parent's prompt and silent mark,
+    the service it is attached to and that service's queue; the live service
+    reads pipecat's current delegation and the client delegate's worker. A
+    bump that moves any of them should fail here, naming it, rather than leave
+    a delegate that never reassures."""
+    import inspect
+
+    from pipecat.services.base_llm_extension import BaseLLMExtension
+    from pipecat.services.openai.live.llm import ClientDelegation, OpenAILiveLLMService
+    from pipecat.turns.wait_reassurance.llm_extension import (
+        WAIT_REASSURANCE_PROMPT,
+        WaitReassuranceLLMExtension,
+    )
+    from pipecat.workers.llm.backend_llm_worker import BackendLLMWorker
+
+    extension = WaitReassuranceLLMExtension()
+    assert extension._prompt == WAIT_REASSURANCE_PROMPT
+    assert extension._silent_mark == WAIT_REASSURANCE_SILENT_MARK
+    assert extension.attached_service is None  # known once a service sets it up
+    assert isinstance(BaseLLMExtension.attached_service, property)
+    assert callable(LLMService.has_queued_frame)
+    init = inspect.getsource(OpenAILiveLLMService.__init__)
+    assert "self._current_delegation" in init
+    assert "self._delegation = delegation" in init
+    assert "backend" in ClientDelegation.__dataclass_fields__
+    assert callable(BackendLLMWorker.queue_frame)
+
+
+async def test_dropping_the_start_frame_skips_only_the_worker_timeout() -> None:
+    """The subclass answers pipecat's `StartFrame` without its parent: the one
+    thing the parent does there is push the interval upstream to the worker's
+    own aggregator, which hears no speech. Nothing it reads later is set
+    there: the prompt and mark come from `__init__`, the attached service from
+    the service registering its push handler."""
+    from pipecat.frames.frames import StartFrame, UserWaitingTimeoutUpdateFrame
+    from pipecat.turns.wait_reassurance.llm_extension import (
+        WaitReassuranceLLMExtension,
+    )
+
+    from turncall.orchestrator.delegate_reassurance import DelegateWaitReassurance
+
+    def pushed_on_start(extension: Any) -> list[tuple[Any, Any]]:
+        pushed: list[tuple[Any, Any]] = []
+
+        async def record(_ext: Any, frame: Any, direction: Any) -> None:
+            pushed.append((frame, direction))
+
+        extension.add_event_handler("on_push_frame", record)
+        return pushed
+
+    parent = WaitReassuranceLLMExtension(interval_secs=7)
+    pushed = pushed_on_start(parent)
+    before = dict(vars(parent))
+    await parent.process_frame(StartFrame(), FrameDirection.DOWNSTREAM)
+    [(frame, direction)] = pushed
+    assert isinstance(frame, UserWaitingTimeoutUpdateFrame)
+    assert (frame.timeout, direction) == (7, FrameDirection.UPSTREAM)
+    assert vars(parent) == before
+
+    ours = DelegateWaitReassurance(interval_secs=7)
+    pushed = pushed_on_start(ours)
+    await ours.process_frame(StartFrame(), FrameDirection.DOWNSTREAM)
+    assert pushed == []

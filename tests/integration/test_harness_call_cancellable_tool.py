@@ -5,7 +5,8 @@ runs. The caller asks for a stock check, the tool's webhook is slow, the
 caller changes their mind: the model calls the cancel tool, the lookup is
 dropped, and the agent answers the caller. Both are in `tool_invocations`:
 the lookup `cancelled`, the cancel as its own invocation. A sync tool cannot
-be cancellable: saving one is a 422. Seam A: the real app, stub providers, a
+be cancellable: saving one is a 422, and a call-init inline agent carrying one
+is refused at the carrier, unanswered. Seam A: the real app, stub providers, a
 fake carrier, a customer's server answering the tool's webhook.
 """
 
@@ -20,6 +21,19 @@ from aiohttp import web
 
 from tests.harness import HARNESS_AGENT, Given, Script, ToolCall, run_app
 from tests.harness.twilio import place_inbound_call
+from tests.integration.test_call_init_project_scope import (
+    SCRIPT,
+    _calls,
+    _ring_refused,
+    _route,
+    _wrap_voice_llm,
+    prompts,  # noqa: F401 - a fixture
+)
+from tests.integration.test_text_session_variables import CallInitServer
+from tests.integration.test_voice_call_init_acceptance import (
+    warnings,  # noqa: F401 - a fixture
+)
+from turncall.domain.cancellable_tools import CANCELLABLE_NEEDS_ASYNC
 
 pytestmark = pytest.mark.integration
 
@@ -187,3 +201,35 @@ async def test_a_sync_tool_cannot_be_saved_cancellable(monkeypatch) -> None:
 
     assert response.status_code == 422, response.text
     assert "cancellable needs execution_mode 'async'" in response.text
+
+
+async def test_call_init_refuses_an_inline_agent_with_a_sync_cancellable_tool(
+    monkeypatch,
+    redis_env,
+    prompts,  # noqa: F811 - the imported fixture
+    warnings,  # noqa: F811 - the imported fixture
+) -> None:
+    """Agent acceptance, the same rule as the API's 422 (#504): refused at the
+    carrier before the caller is answered, no call row, no LLM built."""
+    inline = {
+        **HARNESS_AGENT,
+        "tools": [_check_stock("https://tools.example.com", cancellable=True)],
+    }
+    async with (
+        CallInitServer({"agent": inline}) as server,
+        run_app(
+            SCRIPT, set_env=monkeypatch.setenv, set_attr=monkeypatch.setattr
+        ) as app,
+    ):
+        built = _wrap_voice_llm(monkeypatch, prompts)
+        number = await _route(app, "twilio", server.url)
+        await _ring_refused(app, "twilio", number)
+        calls = await _calls(app)
+
+    assert len(server.requests) == 1
+    assert calls == []
+    assert built == []
+    [refused] = [line for line in warnings if "agent_refused" in line]
+    assert "origin=call_init" in refused
+    assert "field=tools[0]" in refused
+    assert CANCELLABLE_NEEDS_ASYNC in refused

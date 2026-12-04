@@ -1,4 +1,4 @@
-"""gpt-live-1 reassures a caller waiting on a slow delegate (#506).
+"""GPT-Live reassures a caller waiting on a slow delegate (#506).
 
 The agent's tool is slow — a local webhook answering after `_TOOL_SECS`, run
 `live` — so the delegate waits on it past `interval_secs` several times. Each
@@ -7,7 +7,10 @@ delegate's own model): one line, which gpt-live-1 voices, or silence. What
 the delegate decided is recorded at the live service; what the caller heard
 is the audio-mode `response` events, as in the idle check-in test.
 
-Live: needs OPENAI_API_KEY (gpt-live-1, and the delegate's default model).
+Run on both `openai_live` models (`tests/gpt_live_models.py`): the default,
+gpt-live-1.1 (#500), and gpt-live-1, which an agent that names it keeps.
+
+Live: needs OPENAI_API_KEY (GPT-Live, and the delegate's default model).
 Skipped without it.
 """
 
@@ -21,6 +24,7 @@ from uuid import uuid4
 import pytest
 from aiohttp import web
 from tests.accepted import accepted
+from tests.gpt_live_models import GPT_LIVE_MODELS, openai_live_s2s
 
 from turncall.config.settings import Settings
 from turncall.domain.enums import EvalKind, EvalModality
@@ -34,6 +38,13 @@ pytestmark = [pytest.mark.live, pytest.mark.asyncio]
 
 _TOOL_SECS = 14.0
 _REPLY = {"expect": [{"event": "response", "within_ms": 30000}]}
+# Each reassurance is a `response` too, so the wait for the answer gets a slot
+# per possible reassurance: `_TOOL_SECS` over the interval, and spare. A slot
+# left over fails on its timeout and stops the script (pipecat's
+# `stop_on_failure`), so a passing run waits out one, kept short: a
+# reassurance follows a quiet `interval_secs`.
+_WAITING = {"expect": [{"event": "response", "within_ms": 15000}]}
+_WAITING_SLOTS = 8
 
 
 class _SlowAvailability:
@@ -63,6 +74,18 @@ class _SlowAvailability:
         return web.json_response({"available": ["20:00"]})
 
 
+@pytest.fixture(autouse=True)
+async def _close_shared_clients() -> Any:
+    """The tool's webhook goes out on the process's shared HTTP client, bound
+    to the loop that made it; each parametrized run has a loop of its own."""
+    yield
+    from turncall.adapters.aiohttp_client import close_aiohttp_session
+    from turncall.adapters.http_client import close_http_client
+
+    await close_http_client()
+    await close_aiohttp_session()
+
+
 @pytest.fixture
 def session_factory() -> Any:
     from turncall.storage.database import create_engine, create_session_factory
@@ -74,8 +97,14 @@ def _asks(reply: str) -> bool:
     return re.search(r"you (still )?there", reply.lower()) is not None
 
 
+@GPT_LIVE_MODELS
 async def test_a_caller_waiting_on_a_slow_delegate_hears_a_reassurance(
-    openai_key: str, session_factory: Any, monkeypatch: pytest.MonkeyPatch
+    openai_key: str,
+    session_factory: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    built_live_models: list[str],
+    live_model: str | None,
+    expected_model: str,
 ) -> None:
     decided: list[str | None] = []
     relay = DelegationTrackingLiveService.relay_reassurance
@@ -92,7 +121,7 @@ async def test_a_caller_waiting_on_a_slow_delegate_hears_a_reassurance(
             "system_prompt": "You are the receptionist at Luigi's restaurant.",
             "first_message": "Thanks for calling Luigi's, how can I help?",
             "user_idle_timeout_ms": 4000,
-            "s2s": {"provider": "openai_live"},
+            "s2s": openai_live_s2s(live_model),
             "wait_reassurance": {"enabled": True, "interval_secs": 3},
             "tools": [
                 {
@@ -100,14 +129,17 @@ async def test_a_caller_waiting_on_a_slow_delegate_hears_a_reassurance(
                     "description": "Check which tables are free tonight.",
                     "parameters_schema": {"type": "object", "properties": {}},
                     "webhook_url": tool.url,
+                    # Past `_TOOL_SECS`: the default 10 s timed the lookup
+                    # out, and the delegate retried it until the delegation
+                    # itself timed out, never answering.
+                    "timeout_seconds": 30,
                 }
             ],
         }
         turns = [
             _REPLY,
             {"user": "Hi, do you have a table for two tonight?", **_REPLY},
-            _REPLY,
-            _REPLY,
+            *[_WAITING] * _WAITING_SLOTS,
         ]
         parsed = scenario_mod.parse(
             scenario_mod.with_modality({"turns": turns}, EvalModality.AUDIO),
@@ -129,9 +161,11 @@ async def test_a_caller_waiting_on_a_slow_delegate_hears_a_reassurance(
             tool_mocks=ToolMocks(live=True),
         )
 
+    assert set(built_live_models) == {expected_model}, built_live_models
     replies = [e["text"] for e in result.events_seen if e["type"] == "response"]
     answer = next(
-        (i for i, r in enumerate(replies) if re.search(r"\b8\b|eight", r.lower())),
+        # "8", "8pm", "8:00" or "eight"; not "28".
+        (i for i, r in enumerate(replies) if re.search(r"\b8(?!\d)|eight", r.lower())),
         None,
     )
     assert answer is not None, replies

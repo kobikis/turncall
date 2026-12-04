@@ -196,16 +196,16 @@ def _masked(text: str) -> str:
     judge call's error; this masks what TurnCall stores and announces, so the
     entry is safe whatever pipecat's reason carries.
     """
-    from pipecat.utils.security.redaction import redact_secrets
+    from turncall.orchestrator.eval_services import mask_secrets
 
-    return redact_secrets(text)
+    return mask_secrets(text)
 
 
-def _reason(failure: Any) -> str:
-    """A failure's reason as stored: a judge's error is masked (#501), the
-    rest as pipecat wrote it — a `text_contains` miss quotes the agent."""
-    reason = failure.reason or ""
-    return _masked(reason) if failure.kind == JUDGE_NO_VERDICT else reason
+def _stored_reason(reason: str | None, *, unjudged: bool) -> str:
+    """A reason as stored: masked when it is a judge's error (`unjudged`,
+    #501), as pipecat wrote it otherwise — a `text_contains` miss quotes the
+    agent, a judge's verdict is its own prose."""
+    return _masked(reason or "") if unjudged else reason or ""
 
 
 def _failures(items: Any) -> list[dict[str, Any]]:
@@ -215,7 +215,7 @@ def _failures(items: Any) -> list[dict[str, Any]]:
             "expectation_index": f.expectation_index,
             "event_name": f.event_name,
             "kind": f.kind,
-            "reason": _reason(f),
+            "reason": _stored_reason(f.reason, unjudged=f.kind == JUDGE_NO_VERDICT),
             "confidence": _confidence(f),
         }
         for f in items or []
@@ -317,14 +317,25 @@ def map_script_result(
     return IterationOutcome(passed=passed, entry=entry)
 
 
+def _goal_reason(result: Any) -> str:
+    """The goal's reason as stored: masked when the judge gave no verdict on
+    the goal (#501)."""
+    unjudged = getattr(result, "failure_kind", None) == JUDGE_NO_VERDICT
+    return _stored_reason(result.reason, unjudged=unjudged)
+
+
 def _metric_reason(metric: Any) -> str:
     """A metric's reason as stored: it quotes each unjudged turn's error, so
     it is masked when any turn went unjudged (#501)."""
-    reason = metric.reason or ""
-    unjudged = getattr(metric, "failure_kind", None) == JUDGE_NO_VERDICT or any(
+    return _stored_reason(metric.reason, unjudged=_metric_unjudged(metric))
+
+
+def _metric_unjudged(metric: Any) -> bool:
+    """Whether any turn of a metric went unjudged: its reason quotes each
+    unjudged turn's error (#501)."""
+    return getattr(metric, "failure_kind", None) == JUDGE_NO_VERDICT or any(
         v.verdict == "none" for v in getattr(metric, "verdicts", []) or []
     )
-    return _masked(reason) if unjudged else reason
 
 
 def _metric(metric: Any) -> dict[str, Any]:
@@ -358,15 +369,6 @@ def _metric(metric: Any) -> dict[str, Any]:
             for v in getattr(metric, "verdicts", []) or []
         ],
     }
-
-
-def _goal_reason(result: Any) -> str:
-    """The goal's reason as stored: the judge's error masked when it gave no
-    verdict on the goal (#501), the judge's own prose otherwise."""
-    reason = result.reason or ""
-    if getattr(result, "failure_kind", None) == JUDGE_NO_VERDICT:
-        return _masked(reason)
-    return reason
 
 
 def _simulation_failures(result: Any) -> list[dict[str, Any]]:

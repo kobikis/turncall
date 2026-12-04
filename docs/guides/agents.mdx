@@ -468,6 +468,10 @@ with other models — Nova as Flux's backup, say — since every member's turns 
 the same way; one that owns the turn cannot (a 422). Compare the two by each
 turn's `turn_end_ms` (below).
 
+A speech-to-speech agent has no STT stage, so `flux_turns` does nothing there:
+the agent read carries a `flux_turns_ignored_on_s2s` warning naming each entry
+that sets it.
+
 `eager_eot_threshold` (at most `eot_threshold`, e.g. `0.5`) starts the reply
 early: when Flux predicts the turn is ending, the LLM starts answering, and the
 answer is held until Flux confirms the turn — or dropped if the caller keeps

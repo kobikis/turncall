@@ -21,6 +21,7 @@ from turncall.cli.verdict import EXIT_ERRORED, exit_code
 from turncall.domain.enums import EvalRunStatus
 from turncall.evals.result_mapping import (
     derive_status,
+    errored_entry,
     map_script_result,
     map_simulation_result,
 )
@@ -168,3 +169,18 @@ def test_the_cli_exits_2_for_a_run_with_no_verdict() -> None:
     outcome = _script(_no_verdict())
     status, _, _ = derive_status([outcome])
     assert exit_code([{"status": status.value}]) == EXIT_ERRORED == 2
+
+
+def test_no_verdict_beside_passes_counts_like_any_errored_iteration() -> None:
+    """A judge with no verdict errors its iteration the way a harness timeout
+    does (`errored_entry`, unchanged from main): it counts toward neither rate,
+    so a run whose other iterations passed reports `passed` (CLI exit 0), and
+    only a run with no verdict at all is `errored` (#521 review)."""
+    passing = map_script_result(
+        script_result(passed=True, turns=[turn_result(0)]),
+        iteration=1,
+        parsed=parsed("What are your hours?"),
+    )
+    no_verdict = derive_status([passing, _script(_no_verdict())])
+    timed_out = derive_status([passing, errored_entry(2, "iteration timed out")])
+    assert no_verdict == timed_out == (EvalRunStatus.PASSED, 1, 0)

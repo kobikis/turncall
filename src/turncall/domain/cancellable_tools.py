@@ -16,6 +16,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Protocol
 
+from turncall.domain.enums import ToolExecutionMode
+
 CANCEL_TOOL_PREFIX = "cancel_"
 
 CANCELLABLE_NEEDS_ASYNC = (
@@ -26,13 +28,15 @@ CANCELLABLE_NEEDS_ASYNC = (
 
 class _Tool(Protocol):
     name: str
-    execution_mode: str
+    execution_mode: ToolExecutionMode
     cancellable: bool
 
 
-def cancellable_refusal(*, cancellable: bool, execution_mode: str) -> str | None:
+def cancellable_refusal(
+    *, cancellable: bool, execution_mode: ToolExecutionMode
+) -> str | None:
     """Why a tool's `cancellable` cannot hold, or None."""
-    if cancellable and execution_mode != "async":
+    if cancellable and execution_mode != ToolExecutionMode.ASYNC:
         return CANCELLABLE_NEEDS_ASYNC
     return None
 
@@ -46,6 +50,6 @@ def cancel_tool_names(tools: Iterable[_Tool]) -> frozenset[str]:
     wanted = {
         f"{CANCEL_TOOL_PREFIX}{t.name}"
         for t in tools
-        if t.cancellable and t.execution_mode == "async"
+        if t.cancellable and t.execution_mode == ToolExecutionMode.ASYNC
     }
     return frozenset(wanted - taken)

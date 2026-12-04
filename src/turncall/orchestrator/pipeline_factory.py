@@ -33,6 +33,7 @@ from turncall.orchestrator.deepgram_flux import (
     is_flux,
     owns_turn,
 )
+from turncall.orchestrator.delegate_reassurance import wire_delegate_reassurance
 from turncall.orchestrator.knowledge_processor import (
     KnowledgeTool,
     knowledge_tool,
@@ -249,12 +250,6 @@ def _stt_model(provider: str, configured: str, language: str | None = "en") -> s
     return _STT_DEFAULTS.get(provider, configured)
 
 
-def _flux_owns_turn(config: AgentConfig) -> bool:
-    """Whether the agent's STT decides when the caller's turn is over: Flux,
-    unless its `flux_turns` hands the turn to Smart Turn (#204, #503)."""
-    return owns_turn(config.stt)
-
-
 def _create_stt_service(
     config: AgentConfig, credentials: Credentials, *, sample_rate: int = 8000
 ) -> Any:
@@ -285,7 +280,7 @@ def _create_stt_service(
             },
             sample_rate=sample_rate,
             interruptions=config.interruption_enabled,
-            follows_smart_turn=not _flux_owns_turn(config),
+            follows_smart_turn=not owns_turn(config.stt),
         )
 
     if provider == "deepgram":
@@ -433,9 +428,8 @@ def _create_stt_stage(
 ) -> Any:
     """The call's STT: the service itself, or it and its backups (#223). Each
     entry is built as `stt` would be, so its model resolves on its own terms.
-    A group whose members disagree on who ends the turn — Flux owning it beside
-    any other model — never gets here: agent acceptance refuses it
-    (`deepgram_flux.mixes_flux`, #481, #503)."""
+    A group disagreeing on who ends the turn never gets here: agent acceptance
+    refuses it (`deepgram_flux.mixes_flux`, #481, #503)."""
     stt = _create_stt_service(config, credentials, sample_rate=sample_rate)
     if not config.stt.failover:
         return stt
@@ -1232,17 +1226,16 @@ def _build_vad_analyzer(
     turns.
 
     Without Smart Turn nothing else decides the turn, so `silence_timeout_ms`
-    keeps driving VAD there — including on S2S. Unless the STT is Deepgram
-    Flux owning the turn (#204): VAD stays at 0.2 then, deciding nothing, as
-    the point the latency observer measures from. A Flux model following Smart
-    Turn (#503) is Smart Turn's case.
+    keeps driving VAD there — including on S2S. Unless Deepgram Flux owns the
+    turn (#204, #503): VAD stays at 0.2 then, deciding nothing, as the point
+    the latency observer measures from.
     """
     from pipecat.audio.vad.vad_analyzer import VAD_STOP_SECS
 
     from turncall.orchestrator.turn_detection import silero_vad
 
     decided_elsewhere = smart_turn and (
-        config.smart_turn_detection or _flux_owns_turn(config)
+        config.smart_turn_detection or owns_turn(config.stt)
     )
     stop_secs = VAD_STOP_SECS if decided_elsewhere else config.silence_timeout_ms / 1000
     return silero_vad(
@@ -1261,13 +1254,11 @@ def _build_turn_strategies(config: AgentConfig, *, smart_turn: bool) -> Any | No
     Returns None when the agent asked for neither, leaving Pipecat's defaults
     alone. `smart_turn=False` for S2S, which has no cascade turn analyzer.
 
-    A Deepgram Flux agent that owns the turn gets Flux's strategies instead:
-    Flux decides the turn, and a Smart Turn stop strategy beside it would only
-    add a second wait after Flux's (#204). One that follows Smart Turn (#503)
-    takes the ordinary path below: VAD starts the turn, Smart Turn ends it,
-    and Flux only finalizes its transcript on VAD's stop.
+    Deepgram Flux owning the turn gets Flux's strategies instead: a Smart Turn
+    stop strategy beside it would only add a second wait after Flux's (#204).
+    Flux following Smart Turn (#503) takes the ordinary path.
     """
-    if smart_turn and _flux_owns_turn(config):
+    if smart_turn and owns_turn(config.stt):
         return flux_turn_strategies(
             interruptions=config.interruption_enabled,
             eager=is_eager(config.stt.extra),
@@ -1594,15 +1585,13 @@ def create_pipeline(
             model=config.llm.model,
         )
 
-    llm = with_wait_reassurance(
-        _create_llm_stage(
-            config,
-            credentials,
-            byom_settings=byom_settings,
-            system_instruction=system_instruction,
-        ),
-        config.wait_reassurance,
+    llm = _create_llm_stage(
+        config,
+        credentials,
+        byom_settings=byom_settings,
+        system_instruction=system_instruction,
     )
+    with_wait_reassurance(llm, config.wait_reassurance, delegate=False)
     tts = _create_tts_stage(config, credentials)
 
     # query_knowledge (tool mode) is registered here, before pipeline_builder
@@ -1933,20 +1922,16 @@ def _create_client_delegate(
         update["system_prompt"] = delegation.instructions
     delegate_config = config.model_copy(update=update)
     byom_provider = config.llm.provider in ("ollama", "custom_openai")
-    # A failover group when the agent has backups (#246), as cascade builds it,
-    # reassuring the caller while it works when the agent asks (#506).
-    llm = with_wait_reassurance(
-        _create_llm_stage(
-            delegate_config,
-            credentials,
-            byom_settings=byom_settings,
-            system_instruction=_build_system_instruction(
-                delegate_config, inject_tools_prompt=byom_provider
-            ),
+    # A failover group when the agent has backups (#246), as cascade builds it.
+    llm = _create_llm_stage(
+        delegate_config,
+        credentials,
+        byom_settings=byom_settings,
+        system_instruction=_build_system_instruction(
+            delegate_config, inject_tools_prompt=byom_provider
         ),
-        config.wait_reassurance,
-        delegate=True,
     )
+    with_wait_reassurance(llm, config.wait_reassurance, delegate=True)
     register_tools(llm, tools, call_context, hangup_gate=hangup_gate)
     if knowledge is not None and knowledge.definition in tools:
         # Over the bridge's handler for the name, which would POST it nowhere.
@@ -2087,12 +2072,9 @@ def _create_s2s_pipeline(
 
     record_delegations(s2s_llm, call_context)
     end_unended_goodbyes(s2s_llm, call_context, {t.name for t in advertised})
-    if delegate is not None:
-        from turncall.orchestrator.delegate_reassurance import (
-            wire_delegate_reassurance,
-        )
-
-        wire_delegate_reassurance(s2s_llm, delegate)
+    waiting_timeout = wire_delegate_reassurance(
+        s2s_llm, delegate, config.wait_reassurance
+    )
 
     # Build context — system prompt + first_message are handled by the S2S
     # service directly (SessionProperties.instructions for OpenAI,
@@ -2125,14 +2107,7 @@ def _create_s2s_pipeline(
     # supplying one with no analyzer is the same thing plus the timeout.
     s2s_user_params = LLMUserAggregatorParams(
         user_idle_timeout=config.user_idle_timeout_ms / 1000,
-        # User waiting on a reassuring client delegate (#506): timed here, in
-        # front of gpt-live-1, since the delegate's extension sits in a worker
-        # outside this pipeline.
-        user_waiting_timeout=(
-            config.wait_reassurance.interval_secs
-            if delegate is not None and config.wait_reassurance.enabled
-            else 0
-        ),
+        user_waiting_timeout=waiting_timeout,
         **(
             {
                 "vad_analyzer": _build_vad_analyzer(

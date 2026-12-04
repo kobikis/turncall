@@ -63,9 +63,9 @@ def refusal(config: _Config, *, has_tools: bool) -> str | None:
     return S2S_REFUSAL
 
 
-def with_wait_reassurance(llm: Any, settings: Any, *, delegate: bool = False) -> Any:
-    """`llm` with pipecat's wait-reassurance extension, when `settings` (the
-    agent's `wait_reassurance`) enable it; `llm` either way.
+def with_wait_reassurance(llm: Any, settings: Any, *, delegate: bool) -> Any:
+    """Add pipecat's wait-reassurance extension to `llm`, when `settings` (the
+    agent's `wait_reassurance`) enable it; returns `llm` either way.
 
     A failover group's every member gets its own (an extension belongs to one
     service), so a backup the call moves to reassures as the primary did.
@@ -75,6 +75,8 @@ def with_wait_reassurance(llm: Any, settings: Any, *, delegate: bool = False) ->
     """
     if not settings.enabled:
         return llm
+    from turncall.orchestrator.llm_failover import failover_members
+
     if delegate:
         from turncall.orchestrator.delegate_reassurance import (
             DelegateWaitReassurance as extension,
@@ -84,6 +86,6 @@ def with_wait_reassurance(llm: Any, settings: Any, *, delegate: bool = False) ->
             WaitReassuranceLLMExtension as extension,
         )
 
-    for member in getattr(llm, "llms", None) or [llm]:
+    for member in failover_members(llm):
         member.add_extension(extension(interval_secs=settings.interval_secs))
     return llm

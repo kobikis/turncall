@@ -20,6 +20,7 @@ from turncall.domain.models import (
 )
 from turncall.orchestrator import eleven_realtime, grok_voice
 from turncall.orchestrator.config_warnings import (
+    flux_turns_on_s2s_warning,
     keyterms_on_s2s_warning,
     realtime_keywords,
 )
@@ -142,6 +143,8 @@ def create_s2s_service(
     provider = config.s2s.provider
     if (ignored := keyterms_on_s2s_warning(config)) is not None:
         logger.warning("keyterms_skipped: {message}", message=ignored["message"])
+    if (ignored := flux_turns_on_s2s_warning(config)) is not None:
+        logger.warning("flux_turns_skipped: {message}", message=ignored["message"])
     if provider == "openai":
         return _create_openai_realtime(config, credentials.api_key("openai"))
     if provider == "google":

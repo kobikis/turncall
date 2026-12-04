@@ -56,10 +56,12 @@ def compile_block(block: dict[str, Any]) -> dict[str, Any]:
     written.
 
     Raises:
-        ScenarioError: The block names an unknown provider, or both a
-            provider and a service.
+        ScenarioError: The block names an unknown provider or service, or
+            both a provider and a service.
     """
     if "provider" not in block:
+        if problem := _unknown_service(block):
+            raise ScenarioError(problem)
         return dict(block)
     if "service" in block:
         raise ScenarioError(
@@ -78,28 +80,46 @@ def compile_block(block: dict[str, Any]) -> dict[str, Any]:
     return compiled
 
 
+def _block(definition: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The definition's `judge` and its `transcription` block, each {} if absent."""
+    judge = definition.get("judge")
+    judge = judge if isinstance(judge, dict) else {}
+    block = judge.get("transcription")
+    return judge, block if isinstance(block, dict) else {}
+
+
+def _unknown_service(block: dict[str, Any]) -> str | None:
+    """Why a block of pipecat's own (`service:`) cannot be built, or None."""
+    service = block.get("service")
+    if "provider" in block or service is None:
+        return None
+    if str(service).lower() in _PIPECAT_SERVICES:
+        return None
+    return (
+        f"judge.transcription.service {service!r} is not one pipecat builds "
+        "(moonshine, whisper); a hosted transcriber is a provider: one of "
+        f"{', '.join(sorted(PROVIDERS))}"
+    )
+
+
 def check(definition: dict[str, Any]) -> None:
     """Refuse a `judge.transcription` block no run could build, at the API.
 
     Pipecat's parser only checks that the block is a mapping, so without this
-    an unknown provider or a `service: deepgram` would be stored and error
-    every audio run.
+    an unknown provider would be stored and error every audio run. A typed
+    `provider:` block is #502's, so no definition before it carried one. A
+    `service:` pipecat cannot build is refused only when the definition's
+    judge is audio: a text run never reads the block, so one stored before
+    #502 may have run, and it is warned about instead (`warnings`).
 
     Raises:
         ScenarioError: What is wrong with the block.
     """
-    judge = definition.get("judge")
-    block = judge.get("transcription") if isinstance(judge, dict) else None
-    if not isinstance(block, dict):
-        return
+    judge, block = _block(definition)
     if "provider" not in block:
-        service = block.get("service")
-        if service is not None and str(service).lower() not in _PIPECAT_SERVICES:
-            raise ScenarioError(
-                f"judge.transcription.service {service!r} is not one pipecat "
-                "builds (moonshine, whisper); a hosted transcriber is a "
-                f"provider: one of {', '.join(sorted(PROVIDERS))}"
-            )
+        problem = _unknown_service(block)
+        if problem and judge.get("modality") == "audio":
+            raise ScenarioError(problem)
         return
     compile_block(block)
     unknown = sorted(set(block) - _TYPED_KEYS)
@@ -110,6 +130,20 @@ def check(definition: dict[str, Any]) -> None:
         )
     if block.get("language") is not None:
         _language(block["language"])
+
+
+def warnings(definition: dict[str, Any]) -> list[dict[str, Any]]:
+    """`transcription_unbuildable` for a `service:` no audio run can build,
+    which `check` lets through on a judge that is not audio."""
+    problem = _unknown_service(_block(definition)[1])
+    if problem is None:
+        return []
+    return [
+        {
+            "code": "transcription_unbuildable",
+            "message": f"an audio run of this scenario errors: {problem}",
+        }
+    ]
 
 
 def provider_of(transcriber: dict[str, Any] | None) -> str | None:
@@ -126,10 +160,10 @@ def provider_of(transcriber: dict[str, Any] | None) -> str | None:
 
 def _language(value: Any) -> Any:
     """A language code as pipecat's `Language`."""
-    from pipecat.transcriptions.language import Language
+    from turncall.orchestrator.eval_services import language_code
 
     try:
-        return Language(str(value).strip())
+        return language_code(value)
     except ValueError as exc:
         raise ScenarioError(
             f"judge.transcription.language {value!r} is not a language code "
@@ -145,10 +179,9 @@ def deepgram(config: dict[str, Any]) -> Any:
     resolves as the judge's does (project credential, then `DEEPGRAM_API_KEY`),
     and never from the scenario.
     """
-    from pipecat.services.deepgram.stt import DeepgramSegmentedSTTService
-
     from turncall.adapters.aiohttp_client import get_aiohttp_session
     from turncall.evals.judges import JudgeUnavailable
+    from turncall.orchestrator.eval_services import deepgram_segmented_stt
     from turncall.services.credentials import current
 
     api_key = current().api_key("deepgram")
@@ -158,15 +191,12 @@ def deepgram(config: dict[str, Any]) -> Any:
             "for this project (a deepgram project credential) or set "
             "DEEPGRAM_API_KEY"
         )
-    settings: dict[str, Any] = {}
-    if config.get("model"):
-        settings["model"] = config["model"]
-    if config.get("language"):
-        settings["language"] = _language(config["language"])
-    return DeepgramSegmentedSTTService(
+    language = config.get("language")
+    return deepgram_segmented_stt(
         api_key=api_key,
         # Borrowed, never closed here: the process's shared session.
         aiohttp_session=get_aiohttp_session(),
         base_url=DEEPGRAM_BASE_URL,
-        settings=DeepgramSegmentedSTTService.Settings(**settings),
+        model=config.get("model") or None,
+        language=_language(language) if language else None,
     )

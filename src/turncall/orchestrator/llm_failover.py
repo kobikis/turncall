@@ -23,6 +23,15 @@ from pipecat.processors.frame_processor import FrameDirection
 from turncall.orchestrator.failover import _GROUP_ATTR, FailoverGroup
 
 
+def failover_members(llm: Any) -> list[Any]:
+    """An LLM stage's services: a failover group's members, or the LLM itself.
+
+    What a per-service setting (an extension, a handler) is applied to, so a
+    backup the call moves to behaves as the primary did.
+    """
+    return list(getattr(llm, "llms", None) or [llm])
+
+
 class FailoverLLM(FailoverGroup, LLMSwitcher[ServiceSwitcherStrategyFailover]):
     """An agent's LLM and its backups, in order. `llms` are `(label, service)`.
 

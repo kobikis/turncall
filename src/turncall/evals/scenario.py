@@ -105,8 +105,9 @@ def with_modality(
     audio` on the run is the whole interface this exposes.
 
     `bot_transcription` is the platform's block, used in place of Moonshine
-    when the scenario names none (#502); either way a typed `provider:` block
-    is compiled to what pipecat builds (`evals.transcription`).
+    when the scenario names none (#502); either way, for an audio judge, a
+    typed `provider:` block is compiled to what pipecat builds
+    (`evals.transcription`).
     """
     merged = copy.deepcopy(definition)
     for block in ("user", "judge"):
@@ -129,7 +130,13 @@ def with_modality(
         and judge.get("transcription") is None
     ):
         judge["transcription"] = dict(bot_transcription or DEFAULT_BOT_TRANSCRIPTION)
-    if isinstance(judge, dict) and isinstance(judge.get("transcription"), dict):
+    # Only an audio judge reads the block: a text run of a definition holding
+    # one nothing builds ran before #502 and still runs.
+    if (
+        isinstance(judge, dict)
+        and judge.get("modality") == EvalModality.AUDIO.value
+        and isinstance(judge.get("transcription"), dict)
+    ):
         from turncall.evals.transcription import compile_block
 
         judge["transcription"] = compile_block(judge["transcription"])
