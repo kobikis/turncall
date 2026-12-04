@@ -57,7 +57,7 @@ curl -X POST http://localhost:8090/v1/eval-runs \
 The response is `202 Accepted` with a `batch_id`: a dedicated worker executes runs, never the API process, so eval load can never become dead air on a live call.
 
 <Warning>
-**Assert content, not just the event.** `{"event": "llm_response"}` on its own can pass with the agent's LLM completely broken — when a provider rejects the model name, an *empty* response is still emitted. Always pair the event with `text_contains`, `text_excludes`, an `eval:` criterion, or a `function_call` with its `calls:`.
+**Assert content, not just the event.** `{"event": "llm_response"}` on its own can pass with the agent's LLM completely broken — when a provider rejects the model name, an *empty* response is still emitted. Always pair the event with `text_contains`, `text_excludes`, an `eval:` criterion, or a `function_call` with its `calls:`. A `metrics` expectation counts too: it waits for a report of what the agent measured (`metric: ttfb`, `processor: LLM`), and an agent whose provider never answered measured nothing.
 
 There is no `matches:` field. Pipecat's parser drops keys it does not know, so an expectation resting on one parses cleanly, stores, runs, and asserts nothing — which is why a create, an update and a run all report `scenario_cannot_fail` when nothing in a scenario asserts content.
 </Warning>
@@ -206,7 +206,7 @@ export TURNCALL_API_URL=https://api.example.com TURNCALL_API_KEY=tc_xxx
 turncall eval run --tag pre-publish --agent-name support
 ```
 
-**Exit 0 only if every run passed.** A failure exits `1`; an error — a judge outage, a pipeline that died — exits `2`, so a broken checker never reads as a broken agent.
+**Exit 0 only if every run passed.** A failure exits `1`; an error — a judge outage or a judge that gave no verdict, a pipeline that died — exits `2`, so a broken checker never reads as a broken agent.
 
 ```yaml
 - run: turncall eval run --tag pre-publish --agent-name support
@@ -256,6 +256,8 @@ curl http://localhost:8090/v1/eval-runs/batches/<batch_id> -H "Authorization: Be
 ```
 
 A run reports `passed_count`/`failed_count` out of `iterations` — there is no score. `errored` is neither: it means the harness could not complete, so it counts toward no rate at all.
+
+A judge that could not decide makes the iteration `errored` too. Pipecat asks the judge twice; when both calls fail — a provider out of credits, a key it refuses, a judge that is down — the expectation is `judge_no_verdict`, the iteration's `error` is the judge's error (`the judge gave no verdict: ...`) with any credential the provider echoed masked, and the transcript is kept. The same holds for a simulation whose goal, or a metric short of its `min_score`, went unjudged. An iteration with a real failure beside the judge's — a `text_contains` miss on another turn — is still `failed`.
 
 Every verdict a judge produced carries a **`confidence`** beside it — a scripted expectation and its failures, a simulation's goal verdict, and each per-turn verdict of a judged metric. `null` is not zero: zero is "the judge was certain of the opposite", the strongest verdict there is, while `null` means no judge made a claim at all (`text_contains`, a `function_call`, a measured metric). There is deliberately no aggregate — averaging per-turn probabilities into one number invents a figure nothing measured.
 

@@ -235,6 +235,12 @@ def _asserts_something(expectation: Any) -> bool:
     """
     if getattr(expectation, "absent", False):
         return True
+    # A `metrics` expectation (pipecat 1.17) waits for a report of what the
+    # agent's processors measured, and fails when none arrives: a provider that
+    # never answered measured nothing, where it still emits an empty
+    # `llm_response`. That is a claim about the agent, so it counts (#501).
+    if getattr(expectation, "event", None) == "metrics":
+        return True
     return any(
         getattr(expectation, field, None) is not None for field in _ASSERTING_FIELDS
     )

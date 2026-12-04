@@ -2290,7 +2290,14 @@ one target.
   naming the version instead (#100).
 - **`errored` is not `failed`.** The harness not completing is neither a pass
   nor a fail and never counts toward a rate. No `score` column —
-  `passed_count`/`failed_count` out of `iterations`.
+  `passed_count`/`failed_count` out of `iterations`. A judge that could not
+  decide is the same (#501): pipecat 1.17 reports a judge call failing twice
+  as a `judge_no_verdict` failure, and an iteration whose only failures are
+  those — or a simulation whose goal, or a metric short of its `min_score`,
+  went unjudged — is `errored`, its `error` `the judge gave no verdict: ...`
+  with credentials masked (`result_mapping._masked`, pipecat's
+  `redact_secrets`), the transcript kept; the CLI exits 2. A real failure
+  beside it keeps the iteration `failed`.
 - **Three snapshots per run**: `resolved_config`, `resolved_scenario`,
   `harness_config`. ADR-0017's rule one level out. `resolved_config` carries
   `resolved_skills` for an agent listing skills (#431), resolved once for the
@@ -2315,7 +2322,8 @@ The vocabulary is wider than this file's examples: `definition` is stored
 verbatim, so every pipecat 1.11 field is already reachable — `send_after`
 barge-in, `absent`, `within_ms`, `stop_on_failure`, `function_call_stopped`,
 simulation `measure:` metrics, `context:` (which **replaces** the agent's
-prompt). `tests/unit/test_scenario_vocabulary.py` parses each one and reads the
+prompt), and 1.17's `allow_continue`, `metrics` (`metric:`/`processor:`) and
+`server_message` (#501). `tests/unit/test_scenario_vocabulary.py` parses each one and reads the
 value back, so a pipecat rename fails there. None of it reported a verdict
 until the RTVI bridge was wired (2.0.0) — the eval pipeline built no `RTVIProcessor`/`RTVIObserver`,
 so every run died at pipecat's `bot-ready` handshake and scored `errored`. Both
@@ -2333,7 +2341,8 @@ parser and checks *shape*, not strength, so this one is checked separately and
 both carry `scenario_cannot_fail` when no expectation asserts content, and
 `content_free_expectations` naming the weak ones when only some do — and a
 `matches:`-only expectation is one of the things it catches. A
-`function_call` with its `calls:` is a real assertion; a simulation is exempt,
+`function_call` with its `calls:` is a real assertion, and so is a `metrics`
+expectation (#501: a provider that never answered measured nothing); a simulation is exempt,
 since its judge rules on `success` over the whole conversation. Such a run scores **`failed`**, never
 `errored`; errored means the harness could not complete and is kept out of
 every rate, which would hide exactly the #63/#64/#65 class evals exist for.
