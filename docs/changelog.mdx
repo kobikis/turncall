@@ -13,6 +13,15 @@ no field is removed and none changes its value. An inline agent's
 `agent_name` is still `"dynamic"` on a phone call and null on WhatsApp (and
 on WebRTC, which did not send one).
 
+## Added
+
+- **Cancellable async tools**: an async tool marked `cancellable: true` gives
+  the model a `cancel_<name>` tool while it runs, so a caller who changes
+  their mind has the lookup dropped. The stopped call's invocation ends
+  `cancelled` (a new status), the cancel is recorded as its own invocation,
+  and an eval never mocks it. Voice only.
+  [Tools](/guides/tools#cancellable-async-tools)
+
 ## Changed
 
 - **pipecat 1.17**: the speech framework moves from 1.16 to 1.17. Nothing in

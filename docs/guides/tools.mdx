@@ -174,6 +174,37 @@ that Tuesday" doesn't throw away a request already in flight.
   Chat API and WhatsApp text.
 </Note>
 
+### Cancellable async tools
+
+An async tool marked `cancellable: true` gives the model a `cancel_<name>`
+tool while a call of it runs, so a caller who changes their mind ("actually,
+never mind") can have the lookup dropped instead of hearing its result later.
+
+```json
+{
+  "name": "check_stock",
+  "execution_mode": "async",
+  "cancellable": true,
+  "webhook_url": "https://your-api.com/tools/check_stock"
+}
+```
+
+- `cancellable` defaults to `false` and needs `execution_mode: "async"`: a
+  sync tool holds the model until it returns, so there is never a moment to
+  cancel it. Saving one on a sync tool is a `422`, and a call-init inline
+  agent with one is refused at call-init.
+- The cancelled call's [invocation](#tool-invocation-recording) ends
+  `cancelled`, and the model's `cancel_<name>` call is recorded as an
+  invocation of its own, its output naming the call it stopped. Your webhook
+  sees the request close; it is not told why.
+- An agent tool of your own named `cancel_<name>` keeps the name, and the
+  model gets no cancel tool for `<name>`.
+- Voice only: on SMS, the Chat API and WhatsApp text `cancellable` is
+  ignored, like `execution_mode`.
+- In an eval, `cancel_<name>` is never mocked, like `load_skill` and
+  `move_to_step`: it runs, is recorded `applied`, and a scenario's mock for it
+  is ignored with a `mock_ignored` warning.
+
 ### Webhook Payload
 
 Your server receives:
@@ -246,7 +277,10 @@ Unset secret = unsigned POST (backward compatible).
 All tool calls (webhook + MCP + built-in) are recorded in the `tool_invocations` table with:
 - Input arguments
 - Output result
-- Status (success/error)
+- Status: `succeeded`, `failed`, or `cancelled` — a voice call stopped while
+  it ran: the model cancelled a [cancellable tool](#cancellable-async-tools),
+  the caller talked over a sync one, or the call ended first. Its output is
+  `{"cancelled": true}`
 - Latency (ms)
 
 Query invocations via the API:

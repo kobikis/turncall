@@ -12137,6 +12137,11 @@
             "title": "Execution Mode",
             "default": "sync"
           },
+          "cancellable": {
+            "type": "boolean",
+            "title": "Cancellable",
+            "default": false
+          },
           "webhook_url": {
             "anyOf": [
               {
