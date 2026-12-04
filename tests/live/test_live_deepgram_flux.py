@@ -1,4 +1,5 @@
-"""Deepgram Flux against Nova-3 + Smart Turn, measured (#204).
+"""Deepgram Flux against Nova-3 + Smart Turn, measured (#204) — and Flux
+following Smart Turn, its turns pipeline-driven (#503).
 
 Flux's case is latency: it decides end-of-turn itself, where a Nova-3 agent
 waits for VAD and then Smart Turn. Whether that is faster on TurnCall's own
@@ -15,6 +16,10 @@ produces the record is the real one.
 waits, LLM and TTS included. Both are reported (p50, and how many turns lacked a
 `turn_end_ms` — one released before VAD's 0.2s window closed has none) whether
 the assertion holds or not.
+
+With `smart_turn_detection: true` (#503) Flux only transcribes: VAD and Smart
+Turn end the turn and each VAD stop asks Flux to finalize, so every turn is
+released after VAD's window and carries a `turn_end_ms`.
 
 Needs DEEPGRAM_API_KEY (both STTs, and the agent's TTS) and OPENAI_API_KEY (the
 agent's LLM). The first run downloads Kokoro and Moonshine (`~/.cache/pipecat`).
@@ -82,15 +87,18 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return payloads
 
 
-async def _converse(stt: dict, session_factory: Any) -> Any:
+async def _converse(
+    stt: dict, session_factory: Any, *, smart_turn_detection: bool
+) -> Any:
     blob = {
         "system_prompt": "You are a terse geography assistant.",
         "first_message": None,
         "llm": {"provider": "openai", "model": "gpt-4o-mini"},
         "stt": stt,
         "tts": {"provider": "deepgram"},
-        # Nova's baseline is the default: Smart Turn on. Ignored on Flux.
-        "smart_turn_detection": True,
+        # Nova's baseline is the default, Smart Turn on. On Flux, false lets
+        # Flux own the turn (#204) and true hands it to Smart Turn (#503).
+        "smart_turn_detection": smart_turn_detection,
     }
     parsed = scenario_mod.parse(
         scenario_mod.with_modality(_SCENARIO, EvalModality.AUDIO), name="live-flux"
@@ -112,10 +120,14 @@ async def _converse(stt: dict, session_factory: Any) -> Any:
     )
 
 
-async def _measure(stt: dict, session_factory: Any, recorded: list) -> dict[str, Any]:
+async def _measure(
+    stt: dict, session_factory: Any, recorded: list, *, smart_turn_detection: bool
+) -> dict[str, Any]:
     start = len(recorded)
     for _ in range(_ROUNDS):
-        result = await _converse(stt, session_factory)
+        result = await _converse(
+            stt, session_factory, smart_turn_detection=smart_turn_detection
+        )
         assert result.passed, [str(f) for f in result.failures]
     turns = recorded[start:]
     ends = [t["turn_end_ms"] for t in turns if "turn_end_ms" in t]
@@ -131,7 +143,7 @@ async def test_an_agent_on_flux_completes_a_conversation(
     openai_key: str, deepgram_key: str, session_factory: Any, recorded: list
 ) -> None:
     """Heard through Flux, answered, and every turn measured."""
-    result = await _converse(_FLUX, session_factory)
+    result = await _converse(_FLUX, session_factory, smart_turn_detection=False)
 
     assert result.passed, [str(f) for f in result.failures]
     assert len(recorded) == len(_SCENARIO["turns"]), recorded
@@ -142,8 +154,8 @@ async def test_an_agent_on_flux_completes_a_conversation(
 async def test_flux_ends_the_turn_sooner_than_nova3_with_smart_turn(
     openai_key: str, deepgram_key: str, session_factory: Any, recorded: list
 ) -> None:
-    nova = await _measure(_NOVA, session_factory, recorded)
-    flux = await _measure(_FLUX, session_factory, recorded)
+    nova = await _measure(_NOVA, session_factory, recorded, smart_turn_detection=True)
+    flux = await _measure(_FLUX, session_factory, recorded, smart_turn_detection=False)
 
     # The measurement is the point, so it is reported whatever the verdict.
     logger.info(
@@ -153,3 +165,17 @@ async def test_flux_ends_the_turn_sooner_than_nova3_with_smart_turn(
         "Flux did not answer sooner than Nova-3 + Smart Turn on this scenario: "
         f"nova={nova} flux={flux}. #204's latency claim does not hold here."
     )
+
+
+async def test_flux_following_smart_turn_completes_a_conversation(
+    openai_key: str, deepgram_key: str, session_factory: Any, recorded: list
+) -> None:
+    """Pipeline-driven Flux (#503): transcribed by Flux, each turn ended by
+    Smart Turn and finalized on VAD's stop, answered, and measured from the
+    caller's silence. Reported beside the turn handling Flux owns."""
+    result = await _converse(_FLUX, session_factory, smart_turn_detection=True)
+
+    assert result.passed, [str(f) for f in result.failures]
+    assert len(recorded) == len(_SCENARIO["turns"]), recorded
+    assert all("turn_end_ms" in t for t in recorded), recorded
+    logger.info("flux_smart_turn_turns {turns}", turns=recorded)

@@ -8978,7 +8978,7 @@
           "smart_turn_detection": {
             "type": "boolean",
             "title": "Smart Turn Detection",
-            "description": "Use ML-based turn detection (SmartTurnV3). Not used with a Deepgram Flux STT model, which detects the end of the turn itself.",
+            "description": "Use ML-based turn detection (SmartTurnV3). On a Deepgram Flux STT model, true has Smart Turn decide the turn while Flux transcribes; false leaves the end of the turn to Flux. An eager_eot_threshold keeps it Flux's either way.",
             "default": true
           },
           "smart_turn_stop_secs": {

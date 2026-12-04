@@ -93,7 +93,9 @@ FORMER_BUILD_RULES = {
             "stt": {
                 "model": "flux-general-en",
                 "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
-            }
+            },
+            # Flux owns the turn (#503); following Smart Turn it may mix.
+            "smart_turn_detection": False,
         },
         "stt.failover",
         MIXED_FLUX_GROUP,

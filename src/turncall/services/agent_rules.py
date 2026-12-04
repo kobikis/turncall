@@ -153,7 +153,9 @@ def _xai_tts(config: AgentConfig, _kb_modes: Sequence[str]) -> Iterator[AgentRef
 def _flux_group(
     config: AgentConfig, _kb_modes: Sequence[str]
 ) -> Iterator[AgentRefusal]:
-    if config.pipeline_mode != "s2s" and mixes_flux(config.stt):
+    if config.pipeline_mode != "s2s" and mixes_flux(
+        config.stt, smart_turn_detection=config.smart_turn_detection
+    ):
         yield AgentRefusal(MIXED_FLUX_GROUP, "stt.failover")
 
 

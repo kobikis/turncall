@@ -38,6 +38,13 @@ on WebRTC, which did not send one).
   `gpt-live-1` keeps it. Standby is not available: OpenAI offers it on WebRTC
   sessions only, and TurnCall connects to OpenAI over a WebSocket. See
   [GPT-Live](/guides/s2s#openai-gpt-live-1).
+- **Deepgram Flux with Smart Turn.** On a `flux-*` model,
+  `smart_turn_detection: true` now has Smart Turn decide when the caller is
+  done while Flux transcribes, and such an agent may put Flux and other
+  models in one `stt.failover` group. `false` keeps Flux deciding the turn,
+  as before. `smart_turn_detection` defaults to true, so a Flux agent that
+  never set it moves to Smart Turn: set it to `false` to keep Flux's
+  turn-taking. An `eager_eot_threshold` keeps the turn Flux's either way.
 - **pipecat 1.17**: the speech framework moves from 1.16 to 1.17. Nothing in
   the API or agent config changes. When a caller talks over the agent, the
   words the agent had said before the barge-in stay with the reply they were
