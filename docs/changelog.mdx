@@ -17,8 +17,8 @@ on WebRTC, which did not send one).
 
 - **Deepgram transcribes audio evals.** An audio eval's judge can read the
   agent's replies through Deepgram instead of a local Moonshine model, so
-  worker pods download no transcription model: `judge.transcription:
-  {"provider": "deepgram"}` on a scenario, or
+  worker pods download no transcription model:
+  `judge.transcription: {"provider": "deepgram"}` on a scenario, or
   `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` for the platform. Moonshine stays
   the default. A run transcribed differently from the scenario's last one
   carries `judge_changed`. A scenario whose `judge.transcription.service` no
@@ -85,6 +85,12 @@ on WebRTC, which did not send one).
 
 ## Fixed
 
+- **A failed call's `error.raised` says what the provider said.** When the
+  speech framework gave up on a provider in its own words, the event kept
+  only those ("Max consecutive failures (3) reached") and lost the provider's
+  reason, such as the model Gemini could not find. It now carries both, and
+  every provider error that ends a call names its `provider`, not only a
+  refused key. See [When a call fails](/guides/post-call-analysis#when-a-call-fails).
 - **A judge that could not decide no longer fails your eval.** When both of
   the judge's calls fail (a provider out of credits, a key it refuses), the
   iteration is `errored`, not `failed`: its `error` is the judge's error with

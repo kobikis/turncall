@@ -105,13 +105,21 @@ A call that broke ends with `status: "failed"` and `ended_reason: "pipeline_erro
 | Field | When | Meaning |
 |-------|------|---------|
 | `stage` | always | Where it broke: `pipeline_build`, or the service that stopped (`DeepgramSTTService#0`) |
-| `error` | always | The reason, with the provider's request details stripped |
+| `error` | always | The reason, with the provider's request details stripped. When the speech framework gave up in its own words, the provider's reason follows them |
 | `missing_keys` | the pipeline was never built | The provider accounts no level holds a key for, e.g. `["deepgram"]` |
-| `provider`, `key_rejected` | a key was refused mid-call | e.g. `"deepgram"`, `true`: the key is there, and wrong |
+| `provider` | a provider stopped working | Whose service it was, e.g. `"google"`, whatever `stage` is called |
+| `key_rejected` | a key was refused mid-call | `true`: the key is there, and wrong |
 
 ```json
 {"stage": "DeepgramSTTService#0", "provider": "deepgram", "key_rejected": true,
  "error": "The deepgram API key was rejected: Deepgram rejected the connection (status 401): status_code: 401, body: Websocket initialized with invalid credentials."}
+```
+
+A Gemini Live agent whose model Gemini does not serve, for example, ends with:
+
+```json
+{"stage": "HandoffGeminiLive#0", "provider": "google",
+ "error": "Max consecutive failures (3) reached, treating as fatal error: 1008 None. models/eleven_realtime_v1_max is not found for API version v1beta, or is not supported for bidiGenerateContent."}
 ```
 
 Read `missing_keys` / `provider` rather than parsing `error`: the sentence is the vendor's and changes with them.

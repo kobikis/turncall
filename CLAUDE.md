@@ -2784,7 +2784,12 @@ instead of an SDP answer. (pipecat's handler logs a callback error and answers
 anyway, which used to connect the browser to a peer with no pipeline behind
 it.) Or a provider pipecat stops using mid-call, like a 401 or an unknown model:
 pipecat then ends the pipeline *gracefully*, so without the event the call read
-as `customer_ended_call`. Either way `call.ended` still goes out.
+as `customer_ended_call`. Either way `call.ended` still goes out. A provider's
+error carries `provider` (`call_session.provider_of`, the vendor whatever the
+stage's subclass is called), and `error` is pipecat's message plus the
+`ErrorFrame`'s exception when the message does not already say it
+(`call_session.frame_error`, #520): Gemini Live gives up with "Max consecutive
+failures (3) reached", the model it could not find only on the exception.
 
 A provider with **no key at any level** is caught before the build
 (`Credentials.missing_keys`, never in an eval since text mode opens no speech
