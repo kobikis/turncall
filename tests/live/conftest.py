@@ -69,3 +69,21 @@ def assemblyai_key() -> str:
 @pytest.fixture
 def telnyx_key() -> str:
     return require("TELNYX_API_KEY")
+
+
+@pytest.fixture
+def built_live_models(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The model every S2S service a test builds was given, so a run on the
+    default can say which model it actually reached."""
+    from turncall.orchestrator import s2s_config
+
+    built: list[str] = []
+    create = s2s_config.create_s2s_service
+
+    def _recording(*args: object, **kwargs: object) -> object:
+        service = create(*args, **kwargs)  # type: ignore[arg-type]
+        built.append(service._settings.model)
+        return service
+
+    monkeypatch.setattr(s2s_config, "create_s2s_service", _recording)
+    return built

@@ -15,6 +15,13 @@ on WebRTC, which did not send one).
 
 ## Changed
 
+- **GPT-Live agents run gpt-live-1.1 by default.** An `openai_live` agent that
+  leaves `s2s.model` unset now runs `gpt-live-1.1`, OpenAI's successor to
+  `gpt-live-1`: the same endpoint and price, more accurate transcription of the
+  caller and a steadier accent across languages. An agent that names
+  `gpt-live-1` keeps it. Standby is not available: OpenAI offers it on WebRTC
+  sessions only, and TurnCall connects to OpenAI over a WebSocket. See
+  [GPT-Live](/guides/s2s#openai-gpt-live-1).
 - **pipecat 1.17**: the speech framework moves from 1.16 to 1.17. Nothing in
   the API or agent config changes. When a caller talks over the agent, the
   words the agent had said before the barge-in stay with the reply they were
