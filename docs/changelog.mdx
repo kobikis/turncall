@@ -22,6 +22,12 @@ on WebRTC, which did not send one).
   `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` for the platform. Moonshine stays
   the default. A run transcribed differently from the scenario's last one
   carries `judge_changed`. See [Evals](/guides/evals#who-transcribes-the-agent).
+- **Cancellable async tools**: an async tool marked `cancellable: true` gives
+  the model a `cancel_<name>` tool while it runs, so a caller who changes
+  their mind has the lookup dropped. The stopped call's invocation ends
+  `cancelled` (a new status), the cancel is recorded as its own invocation,
+  and an eval never mocks it. Voice only.
+  [Tools](/guides/tools#cancellable-async-tools)
 
 ## Changed
 

@@ -32,6 +32,7 @@ from uuid import UUID
 
 from loguru import logger
 
+from turncall.domain.cancellable_tools import cancel_tool_names
 from turncall.domain.config_secrets import sanitize_config, sanitize_target
 from turncall.domain.enums import (
     EvalKind,
@@ -521,10 +522,15 @@ async def _plan_run(
     harness = harness_config(parsed)
     warnings = scenario_mod.assertion_warnings(parsed)
     warnings += skills.warnings
+    # The `cancel_<name>` tools the call offers (#504): never mocked.
+    cancel_tools = cancel_tool_names([*target.config.tools, *skills.tools])
     warnings += warn_unmatched_mocks(
-        tool_mocks, target, run_id=run.id, skill_tools=skills.tool_names
+        tool_mocks,
+        target,
+        run_id=run.id,
+        skill_tools=skills.tool_names | cancel_tools,
     )
-    warnings += warn_never_mocked(tool_mocks)
+    warnings += warn_never_mocked(tool_mocks, cancel_tools=cancel_tools)
     warnings += await warn_judge_changed(session, run, harness)
     warnings += warn_worker_stale(harness)
     warnings += warn_ambience_skipped(target)

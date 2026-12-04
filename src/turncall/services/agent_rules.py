@@ -4,8 +4,9 @@ What a refusal and a warning are, and the rules that produce them. The rules
 are not rewritten here: each keeps its own function and message
 (`xai_config.llm_refusal` / `tts_refusal`, `grok_voice.refusal`,
 `deepgram_flux.mixes_flux`, `eleven_realtime`'s, the domain
-`procedures_refusal`), so the API and acceptance say the same words. Every
-origin applies all of them; `services/agent_acceptance` decides the rest.
+`procedures_refusal` and `cancellable_refusal`), so the API and acceptance
+say the same words. Every origin applies all of them;
+`services/agent_acceptance` decides the rest.
 
 The agent's `llm` rules apply only where an `llm` is built: on cascade, and
 on gpt-live-1 (`openai_live`) when it gets a client delegate, which it does
@@ -38,6 +39,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from turncall.domain.cancellable_tools import cancellable_refusal
 from turncall.domain.models import AgentConfig, resolve_delegation
 from turncall.domain.procedure_graph import procedures_refusal
 from turncall.orchestrator import eleven_realtime, grok_voice, xai_config
@@ -183,7 +185,26 @@ def _procedures(
         yield AgentRefusal(problem, "procedures")
 
 
-_RULES: tuple[Rule, ...] = (_flux_group, _xai_llm, _xai_tts, _realtime, _procedures)
+def _cancellable_tools(
+    config: AgentConfig, _kb_modes: Sequence[str]
+) -> Iterator[AgentRefusal]:
+    """`cancellable` on a sync tool (#504), the schema's own rule."""
+    for i, tool in enumerate(config.tools):
+        problem = cancellable_refusal(
+            cancellable=tool.cancellable, execution_mode=tool.execution_mode
+        )
+        if problem is not None:
+            yield AgentRefusal(problem, f"tools[{i}]")
+
+
+_RULES: tuple[Rule, ...] = (
+    _flux_group,
+    _xai_llm,
+    _xai_tts,
+    _realtime,
+    _procedures,
+    _cancellable_tools,
+)
 
 
 def s2s_warnings(

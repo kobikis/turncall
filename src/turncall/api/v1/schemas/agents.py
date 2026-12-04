@@ -27,6 +27,7 @@ from turncall.api.v1.schemas.procedures import (
     ProcedureSchema,
     procedures_refusal_at_api,
 )
+from turncall.domain.cancellable_tools import cancellable_refusal
 from turncall.domain.config_secrets import sanitize_config as _sanitize_config
 from turncall.domain.ipa import normalize_pronunciations
 from turncall.domain.models import (
@@ -249,6 +250,9 @@ class ToolDefinitionSchema(BaseModel):
     description: str = Field(..., min_length=1, max_length=1024)
     parameters_schema: dict[str, Any] = Field(default_factory=dict)
     execution_mode: str = Field(default="sync", pattern=r"^(sync|async)$")
+    # The model may cancel the call while it runs, through `cancel_<name>`
+    # (#504). Async only; voice only, ignored on text.
+    cancellable: bool = False
     webhook_url: str | None = None
     # When set, tool webhook POSTs are HMAC-signed (X-TurnCall-Signature,
     # same v1= scheme as event webhooks) so the receiver can verify origin.
@@ -266,6 +270,15 @@ class ToolDefinitionSchema(BaseModel):
         if self.name not in BUILTIN_TOOL_NAMES and not self.webhook_url:
             msg = f"Non-built-in tool '{self.name}' requires a webhook_url"
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def cancellable_only_when_async(self) -> "ToolDefinitionSchema":
+        problem = cancellable_refusal(
+            cancellable=self.cancellable, execution_mode=self.execution_mode
+        )
+        if problem is not None:
+            raise ValueError(problem)
         return self
 
 

@@ -2313,8 +2313,9 @@ one target.
   refused and the iteration is `errored` naming it; `live` is the typed opt-in
   for read-only tools. What each iteration called lands in its results entry as
   `tool_calls`, each with its `outcome` (`mocked`, `refused`, `executed`, or
-  `applied` for `load_skill` and `move_to_step`, which are never mocked: they
-  change the agent under test, #431, #449 — see "Skills", "Procedures"). Mocks are the **scenario's**, never the
+  `applied` for `load_skill`, `move_to_step` and a cancellable tool's
+  `cancel_<name>`, which are never mocked: they change the agent under test,
+  #431, #449, #504 — see "Skills", "Procedures", "Tools"). Mocks are the **scenario's**, never the
   run's: "the booking succeeds" and "the booking fails" are two tests.
 
 ### Writing a scenario that actually catches a provider regression
@@ -2583,6 +2584,7 @@ Optional `webhook_secret`: when set, each POST is HMAC-signed (`X-TurnCall-Signa
   "description": "When/why the LLM should invoke this",
   "parameters_schema": {"type": "object", "properties": {...}, "required": [...]},
   "execution_mode": "sync",          // "async" survives an interruption (voice only)
+  "cancellable": false,              // async only: the model gets cancel_<name> (#504)
   "webhook_url": "https://...",
   "webhook_secret": "optional — HMAC-sign tool POSTs",
   "timeout_seconds": 10,
@@ -2591,6 +2593,8 @@ Optional `webhook_secret`: when set, each POST is HMAC-signed (`X-TurnCall-Signa
 ```
 
 `execution_mode` (voice only): `sync` (default) cancels an in-flight call when the caller talks over the agent; `async` lets it finish and delivers the result when it arrives — for a lookup slower than the conversation. Maps to Pipecat's `cancel_on_interruption`. Text turns are request/response, so the field is ignored there.
+
+`cancellable` (#504, voice only, ignored on text): an async tool marked so is registered with pipecat's `cancellable_by_llm`, whose `AsyncToolLLMExtension` offers the model `cancel_<name>` (and its instructions) while a call of it runs. On a sync tool it is a 422, and the same rule (`domain/cancellable_tools.cancellable_refusal`), applied by agent acceptance, refuses a call-init inline agent at call-init (field `tools[i]`). An agent tool already named `cancel_<name>` keeps the name and no cancel tool is offered (pipecat's rule; `cancel_tool_names` mirrors it). The cancel tools are pipecat's: `tool_bridge.record_cancels` wraps the extension instance's `_cancel` with `recorded_tool(never_mocked=True)` before the first cancellable tool is registered (a private method, pinned by `tests/unit/test_cancellable_tools.py`), so each cancel is an invocation of its own and an eval runs it whatever its mocks say (`applied`; its mock is ignored with `mock_ignored`, `run_warnings.warn_never_mocked(cancel_tools=)`).
 
 ### MCP Tools (Model Context Protocol)
 Connect agents to MCP servers for auto-discovered tools. Tools are fetched at call start via `tools/list` and registered alongside webhook/builtin tools.
@@ -2625,7 +2629,9 @@ Tool names are flat and unique: precedence is built-in > agent `tools` > MCP (se
 Tools run on voice **and** text, on every LLM provider — OpenAI-compatible (`tools`/`tool_calls`), Anthropic (`input_schema` + tool_use/tool_result blocks) and Bedrock Converse (`toolSpec`/`toolUse`/`toolResult`) each have their own dialect in `llm_text.py`. Built-ins are voice-only — they resolve through `call_control` against a live `call_id` — except `load_skill`, which a text turn offers to an agent with skills (#430, see "Skills"). `query_knowledge` is not a built-in and runs on both: a text turn offers it for the agent's `tool`-mode knowledge bases and loaded skills' (`chat_tools._search`, over `services/retrieval.query_knowledge`, the same search the voice handler runs), last, so an agent tool of that name keeps it. Calls within one round run concurrently. Text turns cap at `_MAX_TOOL_ROUNDS` (5), then re-ask with the tools withheld so a reply always goes out.
 
 ### Tool Invocation Recording
-All tool calls (webhook + MCP + builtin, and `query_knowledge` via `tool_bridge.recorded_tool` on voice) are recorded in `tool_invocations` with input, output, status, latency_ms, and dispatched as `tool.result` events.
+All tool calls (webhook + MCP + builtin, and `query_knowledge` and the `cancel_<name>` tools via `tool_bridge.recorded_tool` on voice) are recorded in `tool_invocations` with input, output, status, latency_ms, and dispatched as `tool.result` events.
+
+A webhook or MCP call stopped while it ran — pipecat cancels its handler: the model's `cancel_<name>`, the caller talking over a sync tool, the call ending — is recorded `cancelled` (`ToolExecutionStatus.CANCELLED`, #504; `tool_bridge._stopped_is_recorded`), output `{"cancelled": true}`. It used to leave no row. The `tool_status` PG enum gained the value in migration `c3e7a9d1f5b8`.
 
 A row belongs to a **voice call** (`call_id`) or a **text session** (`session_id`) — a CHECK enforces exactly one. Read them back with `GET /v1/tools/invocations/{call_id}` or `GET /v1/chat/sessions/{session_id}/tool-invocations`.
 

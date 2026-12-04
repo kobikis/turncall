@@ -55,6 +55,9 @@ class ToolExecutionStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     TIMED_OUT = "timed_out"
+    # Stopped while it ran: the model cancelled it (#504), the caller talked
+    # over a sync one, or the call ended first.
+    CANCELLED = "cancelled"
 
 
 class ToolExecutionMode(StrEnum):

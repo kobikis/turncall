@@ -45,6 +45,9 @@ APPLIED = "applied"  # never mocked: it changed the agent under test, nothing el
 # the run's warning when a scenario mocks one anyway. `load_skill` (#431) adds
 # a skill to the agent; `move_to_step` (#449) moves it in a procedure, so a
 # canned "accepted" would hide the very skip a procedure eval is there to catch.
+# A cancellable tool's `cancel_<name>` (#504) is never mocked either: it runs
+# through `tool_bridge.record_cancels`, which never asks `intercept`, and its
+# mock is warned about by `run_warnings.warn_never_mocked(cancel_tools=)`.
 NEVER_MOCKED: Mapping[str, str] = MappingProxyType(
     {
         "load_skill": "loads a skill into the agent",

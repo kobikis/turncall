@@ -149,6 +149,9 @@ class ToolDefinition(DomainModel):
     description: str
     parameters_schema: dict[str, Any]
     execution_mode: ToolExecutionMode = ToolExecutionMode.SYNC
+    # The model may cancel it while it runs, through `cancel_<name>` (#504).
+    # Async only (`domain/cancellable_tools`); voice only, ignored on text.
+    cancellable: bool = False
     webhook_url: str | None = None
     webhook_secret: str | None = None
     timeout_seconds: int = 10

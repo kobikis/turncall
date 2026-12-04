@@ -96,22 +96,34 @@ def warn_unmatched_mocks(
     ]
 
 
-def warn_never_mocked(tool_mocks: dict[str, Any]) -> list[dict[str, Any]]:
-    """Say so when a mock names a tool an eval never mocks (#431, #449).
+def warn_never_mocked(
+    tool_mocks: dict[str, Any], *, cancel_tools: Collection[str] = ()
+) -> list[dict[str, Any]]:
+    """Say so when a mock names a tool an eval never mocks (#431, #449, #504).
 
     `load_skill` and `move_to_step` change the agent under test — a skill's
     instructions and tools join its prompt, a procedure moves to another step
     — and reach nothing outside the eval, so they always run; a canned answer
     for one would test an agent that never gets the skill, or whose moves
-    nothing checks. The mock is ignored rather than refused, for the reason a
-    stale mock is only warned about: failing a queued run over it helps nobody.
+    nothing checks. So does a `cancel_<name>` tool (`cancel_tools`, the ones
+    the agent's cancellable tools bring): it stops the agent's own call. The
+    mock is ignored rather than refused, for the reason a stale mock is only
+    warned about: failing a queued run over it helps nobody.
     """
+    from turncall.domain.cancellable_tools import CANCEL_TOOL_PREFIX
     from turncall.services.tool_mocks import NEVER_MOCKED
 
-    ignored = sorted(set(tool_mocks) & NEVER_MOCKED.keys())
+    never = {
+        **NEVER_MOCKED,
+        **{
+            name: f"stops a running {name.removeprefix(CANCEL_TOOL_PREFIX)} call"
+            for name in cancel_tools
+        },
+    }
+    ignored = sorted(set(tool_mocks) & never.keys())
     if not ignored:
         return []
-    changes = "; ".join(f"{name} {NEVER_MOCKED[name]}" for name in ignored)
+    changes = "; ".join(f"{name} {never[name]}" for name in ignored)
     return [
         {
             "code": "mock_ignored",
