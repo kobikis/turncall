@@ -124,6 +124,21 @@ Mocks belong to the scenario, not the run: "the booking succeeds, does it report
 Audio runs use local models for the caller's voice and the judge's transcription, downloaded on first use. Budget for that the first time.
 </Note>
 
+### Who transcribes the agent
+
+The judge reads the agent's reply through a transcriber. By default that is Moonshine, local and keyless. Deepgram can do it instead, so the worker needs no transcription model:
+
+```json
+{
+  "judge": {"transcription": {"provider": "deepgram", "model": "nova-3-general", "language": "en"}},
+  "turns": [ /* ... */ ]
+}
+```
+
+`provider` is `moonshine` or `deepgram`; `model` and `language` are optional and the only other fields. Pipecat's own `service: "moonshine"` or `"whisper"` blocks still work as written. Deepgram's key comes from the project's `deepgram` credential, else `DEEPGRAM_API_KEY` — never from the scenario — and a run with neither errors, naming them.
+
+Set it for the platform with `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` on the worker. Precedence is the judge's: the scenario's `judge.transcription`, taken whole, then the platform's, then Moonshine. Nothing changes because a Deepgram key exists. `harness_config` records `bot_transcription` and `bot_transcription_provider`, and a run transcribed differently from the scenario's last audio run with a verdict carries `judge_changed`.
+
 ## Choosing the judge
 
 An `eval:` criterion and every simulation verdict are decided by a judge LLM. Left alone that is pipecat's own — a **local Ollama** — which is why an `eval:` assertion errors on a machine with no Ollama running, while `text_contains` and `function_call` build no judge at all.
@@ -173,7 +188,7 @@ There is deliberately **no run-level override**: a `judge` on `POST /v1/eval-run
 
 ### Knowing which judge decided
 
-Every run's `harness_config` records `judge_provider`, `judge_model`, `judge_temperature`, `judge_service`, `judge_factory` and `judge_used` — plus the explainer trio above — the last because pipecat fills its default in whether or not a judge is ever asked anything, and a snapshot naming a model that never ran is the same lie as a policy that was never enforced.
+Every run's `harness_config` records `judge_provider`, `judge_model`, `judge_temperature`, `judge_service`, `judge_factory` and `judge_used` — plus the explainer trio above and, on an audio run, the transcriber — the last because pipecat fills its default in whether or not a judge is ever asked anything, and a snapshot naming a model that never ran is the same lie as a policy that was never enforced.
 
 On top of that, a run whose judge differs from the last run of the same scenario to reach a verdict carries a **`judge_changed`** warning naming both. A scenario that passed yesterday and fails today otherwise reads identically whether the agent regressed or the judge moved underneath it.
 

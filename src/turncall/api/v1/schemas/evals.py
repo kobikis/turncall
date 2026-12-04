@@ -30,6 +30,7 @@ from turncall.evals.scenario import (
     reject_factories,
     validate,
 )
+from turncall.evals.transcription import check as check_transcription
 from turncall.services.tool_mocks import encode_mock
 
 # A mock is keyed by tool name. Permissive on shape because an MCP server names
@@ -74,6 +75,9 @@ def _validated_kind(definition: dict[str, Any], name: str) -> EvalKind:
         # Before pipecat's parser, because this one is about what the parser
         # would *import* rather than what it would accept (#118).
         reject_factories(definition)
+        # A typed `judge.transcription` provider pipecat's parser never reads
+        # (#502): an unknown one would otherwise error every audio run.
+        check_transcription(definition)
         return validate(definition, name=name)
     except ScenarioError as exc:
         raise ValueError(str(exc)) from exc
