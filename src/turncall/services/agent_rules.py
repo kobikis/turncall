@@ -3,7 +3,7 @@
 What a refusal and a warning are, and the rules that produce them. The rules
 are not rewritten here: each keeps its own function and message
 (`xai_config.llm_refusal` / `tts_refusal`, `grok_voice.refusal`,
-`deepgram_flux.mixes_flux`, `eleven_realtime`'s, the domain
+`deepgram_flux.mixes_flux` / `flux_turns_refusal`, `eleven_realtime`'s, the domain
 `procedures_refusal`), so the API and acceptance say the same words. Every
 origin applies all of them; `services/agent_acceptance` decides the rest.
 
@@ -46,7 +46,11 @@ from turncall.orchestrator.config_warnings import (
     procedures_on_s2s_warning,
     skills_on_s2s_warning,
 )
-from turncall.orchestrator.deepgram_flux import MIXED_FLUX_GROUP, mixes_flux
+from turncall.orchestrator.deepgram_flux import (
+    MIXED_FLUX_GROUP,
+    flux_turns_refusal,
+    mixes_flux,
+)
 
 
 @dataclass(frozen=True)
@@ -151,9 +155,15 @@ def _xai_tts(config: AgentConfig, _kb_modes: Sequence[str]) -> Iterator[AgentRef
 def _flux_group(
     config: AgentConfig, _kb_modes: Sequence[str]
 ) -> Iterator[AgentRefusal]:
-    if config.pipeline_mode != "s2s" and mixes_flux(
+    if config.pipeline_mode == "s2s":
+        return
+    refused = flux_turns_refusal(
         config.stt, smart_turn_detection=config.smart_turn_detection
-    ):
+    )
+    if refused is not None:
+        field, reason = refused
+        yield AgentRefusal(reason, field)
+    elif mixes_flux(config.stt):
         yield AgentRefusal(MIXED_FLUX_GROUP, "stt.failover")
 
 

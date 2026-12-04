@@ -82,6 +82,11 @@ class STTConfig(DomainModel):
     # Backup STTs, in order, a call moves to when this one stops being usable
     # (#223). Voice cascade only; each entry is a whole STT config of its own.
     failover: list["STTConfig"] = Field(default_factory=list)
+    # Who ends the caller's turn on a Deepgram Flux model (#503): `flux` (Flux
+    # itself, #204) or `smart_turn` (Smart Turn, Flux only transcribing). A
+    # str, not a Literal: an inline agent's bad value is refused by agent
+    # acceptance with a reason (`deepgram_flux.flux_turns_refusal`).
+    flux_turns: str = "flux"
 
 
 class LLMConfig(DomainModel):

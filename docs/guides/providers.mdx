@@ -346,10 +346,10 @@ any provider: a missing one is reported before the call starts.
 <Note>
   Cascade only — a speech-to-speech agent hears and speaks for itself, so
   `stt.failover` and `tts.failover` are refused (422). An STT group cannot mix
-  a Deepgram Flux model (`flux-*`) that decides when the caller's turn ends
-  with other models, which do not. With `smart_turn_detection: true` (and no
-  `eager_eot_threshold`) Flux follows Smart Turn like the rest, and the group
-  may mix. See [Deepgram Flux](/guides/agents#deepgram-flux).
+  Deepgram Flux (`flux-*`) with other models: Flux decides when the caller's
+  turn ends and the others do not — unless the Flux entry sets
+  `flux_turns: "smart_turn"`, which hands its turns to Smart Turn like the
+  rest. See [Deepgram Flux](/guides/agents#deepgram-flux).
 </Note>
 
 ## AWS Bedrock

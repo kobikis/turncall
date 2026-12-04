@@ -250,8 +250,8 @@ def _stt_model(provider: str, configured: str, language: str | None = "en") -> s
 
 def _flux_owns_turn(config: AgentConfig) -> bool:
     """Whether the agent's STT decides when the caller's turn is over: Flux,
-    unless the agent hands the turn to Smart Turn (#204, #503)."""
-    return owns_turn(config.stt, smart_turn_detection=config.smart_turn_detection)
+    unless its `flux_turns` hands the turn to Smart Turn (#204, #503)."""
+    return owns_turn(config.stt)
 
 
 def _create_stt_service(

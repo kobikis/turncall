@@ -1,10 +1,12 @@
 """Deepgram Flux following Smart Turn, at the API and on a call (#503).
 
-`smart_turn_detection: true` on a `flux-*` model hands the turn to Smart Turn,
-so a Flux model shares an STT failover group with any other model; a Flux
-model that owns the turn (`false`, or an `eager_eot_threshold`) is still
-refused in a mixed group — a 422 at the API here, and a call-init inline agent
-refused at call-init (`test_build_takes_accepted_agent.py`, `flux_mixed`).
+`stt.flux_turns: smart_turn` on a `flux-*` model hands the turn to Smart Turn,
+so that Flux model shares an STT failover group with any other model. The
+default, `flux`, is Flux owning the turn as before (#204) — whatever
+`smart_turn_detection` says — and a group mixing it with other models is still
+refused. A `smart_turn` that cannot run (no Flux model, Smart Turn off, an
+`eager_eot_threshold`) is a 422 at the API and refuses a call-init inline
+agent at call-init, in the same words.
 
 Seam A: the real app, stub providers, a fake carrier. The stub STT stands in
 for every member of the group, so these prove what is accepted and that the
@@ -14,12 +16,19 @@ processors the pipeline builds, in `tests/unit/test_deepgram_flux.py`.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from loguru import logger
 
 from tests.harness import HARNESS_AGENT, Script, run_app
-from tests.integration.test_call_init_project_scope import _ring_answered, _route
+from tests.integration.test_call_init_project_scope import (
+    _calls,
+    _ring_answered,
+    _ring_refused,
+    _route,
+)
 from tests.integration.test_text_session_variables import CallInitServer
 from turncall.orchestrator.deepgram_flux import MIXED_FLUX_GROUP
 
@@ -30,34 +39,76 @@ FLUX_THEN_NOVA = {
     "model": "flux-general-en",
     "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
 }
-FOLLOWING = {**HARNESS_AGENT, "stt": FLUX_THEN_NOVA, "smart_turn_detection": True}
+FOLLOWING = {**HARNESS_AGENT, "stt": {**FLUX_THEN_NOVA, "flux_turns": "smart_turn"}}
 SCRIPT = Script(caller=("A table for two.",), agent=("Hello.", "Booked."))
 
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"smart_turn_detection": False},
-        {
-            "smart_turn_detection": True,
-            "stt": {**FLUX_THEN_NOVA, "extra": {"eager_eot_threshold": 0.5}},
-        },
-    ],
-    ids=["flux-owns", "eager-flux-owns"],
+SMART_TURN_OFF = (
+    {**FOLLOWING, "smart_turn_detection": False},
+    "stt.flux_turns 'smart_turn' needs smart_turn_detection: true",
 )
-async def test_the_api_refuses_a_group_whose_flux_owns_the_turn(
-    monkeypatch, change: dict[str, Any]
+# (the config, what the 422 and the call-init refusal say)
+REFUSED = {
+    # The default: Flux owns the turn, `smart_turn_detection` (true) or not.
+    "flux-owns": ({**HARNESS_AGENT, "stt": FLUX_THEN_NOVA}, MIXED_FLUX_GROUP),
+    "smart-turn-off": SMART_TURN_OFF,
+    "eager": (
+        {
+            **FOLLOWING,
+            "stt": {**FOLLOWING["stt"], "extra": {"eager_eot_threshold": 0.5}},
+        },
+        "stt.flux_turns 'smart_turn' cannot take stt.extra.eager_eot_threshold",
+    ),
+    "not-flux": (
+        {
+            **HARNESS_AGENT,
+            "stt": {"model": "nova-3-general", "flux_turns": "smart_turn"},
+        },
+        "stt.flux_turns 'smart_turn' is for a Deepgram Flux model",
+    ),
+}
+
+
+@pytest.fixture
+def warnings() -> Iterator[list[str]]:
+    lines: list[str] = []
+    sink = logger.add(
+        lambda m: lines.append(str(m)), level="WARNING", format="{message} {extra}"
+    )
+    yield lines
+    logger.remove(sink)
+
+
+@pytest.mark.parametrize(("config", "says"), list(REFUSED.values()), ids=list(REFUSED))
+async def test_the_api_refuses_what_cannot_run(
+    monkeypatch, config: dict[str, Any], says: str
 ) -> None:
     async with run_app(
         Script(), set_env=monkeypatch.setenv, set_attr=monkeypatch.setattr
     ) as app:
-        r = await app.api.post(
-            "/v1/agents",
-            json={"name": "flux", "config": {**FOLLOWING, **change}},
-        )
+        r = await app.api.post("/v1/agents", json={"name": "flux", "config": config})
 
     assert r.status_code == 422, r.text
-    assert MIXED_FLUX_GROUP in r.text
+    assert says in r.text
+
+
+async def test_a_call_init_inline_agent_breaking_the_rule_is_refused(
+    monkeypatch, redis_env, warnings
+) -> None:
+    """Before the caller is answered, no call row, in the API's words."""
+    config, says = SMART_TURN_OFF
+    async with (
+        CallInitServer({"agent": config}) as server,
+        run_app(
+            Script(), set_env=monkeypatch.setenv, set_attr=monkeypatch.setattr
+        ) as app,
+    ):
+        number = await _route(app, "twilio", server.url)
+        await _ring_refused(app, "twilio", number)
+        calls = await _calls(app)
+
+    assert calls == []
+    [refused] = [w for w in warnings if "agent_refused origin=call_init" in w]
+    assert says in refused, refused
 
 
 async def test_a_stored_flux_agent_following_smart_turn_answers_its_caller(
@@ -85,7 +136,7 @@ async def test_a_stored_flux_agent_following_smart_turn_answers_its_caller(
             )
         ).json()["data"]
 
-    assert read["config"]["smart_turn_detection"] is True
+    assert read["config"]["stt"]["flux_turns"] == "smart_turn"
     assert read["config"]["stt"]["failover"][0]["model"] == "nova-3-general"
     said = [(e["payload"]["role"], e["payload"]["text"]) for e in events]
     assert ("customer", "A table for two.") in said

@@ -5,27 +5,29 @@ own endpoint (`/v2/listen`), so pipecat serves it with its own service. Naming a
 `flux-*` model on the `deepgram` provider is the whole opt-in: same account,
 same key, no new config field.
 
-Who ends the turn is the agent's `smart_turn_detection` (#503):
+Who ends the turn is `stt.flux_turns` (#503), on the Flux entry itself:
 
-- **false: Flux owns end-of-turn.** It reports StartOfTurn and EndOfTurn
-  itself, as proposals the user aggregator resolves (pipecat's
+- **`flux` (the default): Flux owns end-of-turn.** It reports StartOfTurn and
+  EndOfTurn itself, as proposals the user aggregator resolves (pipecat's
   `ExternalUserTurnStrategies`), so the turn ends when Flux says it did. Smart
-  Turn is not built: its stop strategy would hold every turn for a verdict of
-  its own after Flux had already given one — the same serial stacking that
-  once put end-of-turn 1.8s after the caller stopped, when VAD and Smart Turn
-  each waited in turn. `silence_timeout_ms` is not read either; Flux's own
-  `eot_threshold` / `eot_timeout_ms` are the knobs, through `stt.extra`.
-- **true: Flux follows Smart Turn.** Flux only transcribes: VAD and Smart Turn
-  decide the turn as on any other STT, and each VAD stop asks Flux to finalize
-  what it has heard (pipecat's `vad_force_turn_endpoint`). Its `eot_threshold`
-  is pinned at 1.0, so Flux never ends a turn on its own confidence — only on
-  that request, or on `eot_timeout_ms`.
+  Turn is not built whatever `smart_turn_detection` says: its stop strategy
+  would hold every turn for a verdict of its own after Flux had already given
+  one — the same serial stacking that once put end-of-turn 1.8s after the
+  caller stopped, when VAD and Smart Turn each waited in turn.
+  `silence_timeout_ms` is not read either; Flux's own `eot_threshold` /
+  `eot_timeout_ms` are the knobs, through `stt.extra`.
+- **`smart_turn`: Flux follows Smart Turn.** Flux only transcribes: VAD and
+  Smart Turn decide the turn as on any other STT, and each VAD stop asks Flux
+  to finalize what it has heard (pipecat's `vad_force_turn_endpoint`). Its
+  `eot_threshold` is pinned at 1.0, so Flux never ends a turn on its own
+  confidence — only on that request, or on `eot_timeout_ms`. It needs
+  `smart_turn_detection: true` and no `eager_eot_threshold` (pipecat raises on
+  the prediction beside pipeline-driven turns): both refused by
+  `flux_turns_refusal`.
 
-`eager_eot_threshold` keeps Flux owning the turn whatever
-`smart_turn_detection` says: the prediction is Flux's end of turn, and pipecat
-refuses it beside pipeline-driven turns. `smart_turn_detection` defaults to
-true, so an agent asking for the prediction without saying either way gets
-the turn handling it asked for rather than a build that raises.
+An opt-in field rather than `smart_turn_detection`: that one defaults to true
+and every stored agent holds it, so reading it would have moved every existing
+Flux agent onto Smart Turn.
 
 `eager_eot_threshold` in `stt.extra` turns on the speculative reply: Flux's
 EagerEndOfTurn starts the LLM while the turn is still open, and pipecat's LLM
@@ -51,18 +53,56 @@ def is_flux(model: str) -> bool:
     return str(model).startswith(_FLUX_PREFIX)
 
 
-# Under `smart_turn_detection: true`, `eot_threshold` at its ceiling: Flux
+# Under `flux_turns: smart_turn`, `eot_threshold` at its ceiling: Flux
 # commits a turn only when asked (ForceEndTurn) or after `eot_timeout_ms`.
 PIPELINE_EOT_THRESHOLD = 1.0
 
 
-def owns_turn(stt: Any, *, smart_turn_detection: bool) -> bool:
+FLUX_TURNS = ("flux", "smart_turn")
+
+
+def _on_flux(stt: Any) -> bool:
+    return bool(stt.provider == "deepgram" and is_flux(stt.model))
+
+
+def owns_turn(stt: Any) -> bool:
     """Whether this STT config decides when the caller's turn is over: a Flux
-    model the agent did not hand to Smart Turn, or one asking for Flux's
-    predicted end of turn (#503)."""
-    if not (stt.provider == "deepgram" and is_flux(stt.model)):
-        return False
-    return not smart_turn_detection or is_eager(stt.extra)
+    model not handed to Smart Turn (#204, #503)."""
+    return _on_flux(stt) and stt.flux_turns != "smart_turn"
+
+
+def flux_turns_refusal(
+    stt: Any, *, smart_turn_detection: bool
+) -> tuple[str, str] | None:
+    """The first STT entry whose `flux_turns` cannot run, as (field, reason):
+    the agent's `stt`, then each failover entry, which is a whole config of its
+    own. Applied by agent acceptance and the API schema (#503)."""
+    members = [("stt", stt)] + [
+        (f"stt.failover[{i}]", entry) for i, entry in enumerate(stt.failover)
+    ]
+    for name, entry in members:
+        field = f"{name}.flux_turns"
+        if entry.flux_turns not in FLUX_TURNS:
+            return field, f"{field} must be one of {', '.join(FLUX_TURNS)}"
+        if entry.flux_turns == "flux":
+            continue
+        if not _on_flux(entry):
+            return field, (
+                f"{field} 'smart_turn' is for a Deepgram Flux model (flux-*); "
+                "every other STT already follows Smart Turn"
+            )
+        if not smart_turn_detection:
+            return field, (
+                f"{field} 'smart_turn' needs smart_turn_detection: true — "
+                "Smart Turn is what ends the turn"
+            )
+        if is_eager(entry.extra):
+            return field, (
+                f"{field} 'smart_turn' cannot take {name}.extra."
+                "eager_eot_threshold: the prediction is Flux's end of turn, "
+                "which Smart Turn replaces"
+            )
+    return None
 
 
 # Turn handling is chosen once, at build, from the primary STT (#204): a Flux
@@ -75,24 +115,16 @@ def owns_turn(stt: Any, *, smart_turn_detection: bool) -> bool:
 MIXED_FLUX_GROUP = (
     "stt.failover cannot mix a Deepgram Flux model (flux-*) that decides the "
     "caller's turn with STT models that do not: a switch between them would "
-    "leave every turn waiting on a 5s timeout. Set smart_turn_detection to "
-    "true (and no eager_eot_threshold) to have Flux follow Smart Turn, or "
-    "keep the group all Flux"
+    "leave every turn waiting on a 5s timeout. Set flux_turns to 'smart_turn' "
+    "on each Flux entry to have Flux follow Smart Turn, or keep the group all "
+    "Flux"
 )
 
 
-def mixes_flux(stt: Any, *, smart_turn_detection: bool) -> bool:
+def mixes_flux(stt: Any) -> bool:
     """Whether an STT config and its failover entries disagree on who ends
     the caller's turn."""
-    return (
-        len(
-            {
-                owns_turn(entry, smart_turn_detection=smart_turn_detection)
-                for entry in (stt, *stt.failover)
-            }
-        )
-        > 1
-    )
+    return len({owns_turn(entry) for entry in (stt, *stt.failover)}) > 1
 
 
 def is_eager(settings: dict[str, Any]) -> bool:
@@ -148,9 +180,9 @@ def create_flux_stt(
         should_interrupt=interruptions or follows_smart_turn,
         vad_force_turn_endpoint=follows_smart_turn,
         # Without it the threshold only makes Flux send predictions nobody
-        # answers. Never beside pipeline-driven turns: pipecat raises, and an
-        # eager threshold keeps the turn Flux's anyway (`owns_turn`).
-        enable_eager_end_of_turn=is_eager(settings) and not follows_smart_turn,
+        # answers. Never beside pipeline-driven turns, where pipecat raises:
+        # acceptance refuses the pair (`flux_turns_refusal`).
+        enable_eager_end_of_turn=is_eager(settings),
         settings=resolved,
     )
 

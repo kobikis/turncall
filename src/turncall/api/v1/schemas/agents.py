@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from loguru import logger
@@ -46,7 +46,11 @@ from turncall.domain.providers import (
     TTS_PROVIDERS,
 )
 from turncall.orchestrator import eleven_realtime, grok_voice, xai_config
-from turncall.orchestrator.deepgram_flux import MIXED_FLUX_GROUP, mixes_flux
+from turncall.orchestrator.deepgram_flux import (
+    MIXED_FLUX_GROUP,
+    flux_turns_refusal,
+    mixes_flux,
+)
 from turncall.services.skills import LOAD_SKILL
 
 
@@ -67,6 +71,13 @@ class STTConfigSchema(BaseModel):
     extra: dict[str, Any] = Field(default_factory=dict)
     # Backup STTs for a voice call (#223), each a whole STT config of its own.
     failover: list["STTConfigSchema"] = Field(default_factory=list, max_length=5)
+    flux_turns: Literal["flux", "smart_turn"] = Field(
+        default="flux",
+        description="Deepgram Flux (flux-*) only: who ends the caller's turn. "
+        "`flux` (the default) leaves it to Flux; `smart_turn` has Smart Turn "
+        "decide while Flux transcribes, and needs smart_turn_detection: true "
+        "and no eager_eot_threshold.",
+    )
 
     @model_validator(mode="after")
     def validate_failover_flat(self) -> "STTConfigSchema":
@@ -775,10 +786,9 @@ class AgentConfigSchema(BaseModel):
     )
     smart_turn_detection: bool = Field(
         default=True,
-        description="Use ML-based turn detection (SmartTurnV3). On a Deepgram "
-        "Flux STT model, true has Smart Turn decide the turn while Flux "
-        "transcribes; false leaves the end of the turn to Flux. An "
-        "eager_eot_threshold keeps it Flux's either way.",
+        description="Use ML-based turn detection (SmartTurnV3). Not used with a "
+        "Deepgram Flux STT model, which detects the end of the turn itself, "
+        "unless its stt.flux_turns is smart_turn.",
     )
     smart_turn_stop_secs: float = Field(
         default=1.0,
@@ -857,12 +867,16 @@ class AgentConfigSchema(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def validate_flux_group(self) -> "AgentConfigSchema":
-        # An agent-level rule since #503: whether a Flux member owns the turn
-        # is the agent's `smart_turn_detection`. Off S2S, as acceptance has it.
-        if self.pipeline_mode != "s2s" and mixes_flux(
+    def validate_flux_turns(self) -> "AgentConfigSchema":
+        # Agent-level since #503: `flux_turns: smart_turn` reads the agent's
+        # `smart_turn_detection`. Off S2S, as acceptance has it.
+        if self.pipeline_mode == "s2s":
+            return self
+        if refused := flux_turns_refusal(
             self.stt, smart_turn_detection=self.smart_turn_detection
         ):
+            raise ValueError(refused[1])
+        if mixes_flux(self.stt):
             raise ValueError(MIXED_FLUX_GROUP)
         return self
 
