@@ -60,6 +60,7 @@ def config_warnings(
                 skills_on_s2s_warning(config),
                 procedures_on_s2s_warning(config),
                 keyterms_on_s2s_warning(config),
+                flux_turns_on_s2s_warning(config),
                 unsendable_keyterms_warning(config),
                 *_retiring_model_warnings(config),
             )
@@ -203,6 +204,31 @@ def keyterms_on_s2s_warning(config: AgentConfig) -> dict[str, Any] | None:
         ),
         "keyterms": keyterms,
         "provider": provider,
+    }
+
+
+def flux_turns_on_s2s_warning(config: AgentConfig) -> dict[str, Any] | None:
+    """`flux_turns` set on an S2S agent (#503), which builds no STT: neither
+    the API nor acceptance checks it there. The build logs this message
+    (`flux_turns_skipped`), on exactly this rule."""
+    if config.pipeline_mode != "s2s":
+        return None
+    entries = [("stt", config.stt)] + [
+        (f"stt.failover[{i}]", e) for i, e in enumerate(config.stt.failover)
+    ]
+    fields = [f"{name}.flux_turns" for name, e in entries if e.flux_turns != "flux"]
+    if not fields:
+        return None
+    return {
+        "code": "flux_turns_ignored_on_s2s",
+        "message": (
+            f"{', '.join(fields)} is ignored on this S2S agent "
+            f"({config.s2s.provider}): its realtime service decides the "
+            "caller's turn, with no STT stage. Use pipeline_mode='cascade' "
+            "for Flux with Smart Turn."
+        ),
+        "fields": fields,
+        "provider": config.s2s.provider,
     }
 
 

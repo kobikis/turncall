@@ -55,6 +55,8 @@ on WebRTC, which did not send one).
   done while Flux transcribes (with `smart_turn_detection: true`), and such an
   entry may share an `stt.failover` group with other models. Existing Flux
   agents are unchanged: the default, `"flux"`, keeps Flux deciding the turn.
+  On a speech-to-speech agent, which has no STT stage, the field does nothing,
+  and the agent read says so (`flux_turns_ignored_on_s2s`).
 - **pipecat 1.17**: the speech framework moves from 1.16 to 1.17. Nothing in
   the API or agent config changes. When a caller talks over the agent, the
   words the agent had said before the barge-in stay with the reply they were
