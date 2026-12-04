@@ -19,6 +19,12 @@ is neither a pass nor a fail, and `IterationOutcome.passed` is None to say so.
 `derive_status` is the one level up — the run's verdict and its two counts out
 of the outcomes — and lives here because it is a pure function of them, with the
 same rule to keep.
+
+A judge that could not decide is the same kind of nothing (#501). Since pipecat
+1.17 a judge call that fails twice is a `judge_no_verdict` assertion failure,
+with the call's error as its reason; read as a `failed`, an out-of-credits
+judge would report the agent regressing. So an iteration whose only failures
+are the judge's is `errored`, its entry carrying the judge's error.
 """
 
 from __future__ import annotations
@@ -40,6 +46,10 @@ from turncall.domain.enums import EvalRunStatus
 # explanation (#72).
 _JUDGE_EVENT = "response"
 _LLM_EVENT = "llm_response"
+
+# pipecat's failure kind for an assertion whose judge call failed twice: the
+# judge decided nothing, about the agent or anything else (#501).
+JUDGE_NO_VERDICT = "judge_no_verdict"
 
 
 @dataclass(frozen=True)
@@ -178,6 +188,26 @@ def _confidence(source: Any) -> float | None:
     return number
 
 
+def _masked(text: str) -> str:
+    """`text` with any credential it quotes masked.
+
+    A judge's error is the provider's own sentence, and a provider rejecting a
+    key may echo it, in a body or a URL. pipecat masks what it keeps of a
+    judge call's error; this masks what TurnCall stores and announces, so the
+    entry is safe whatever pipecat's reason carries.
+    """
+    from turncall.orchestrator.eval_services import mask_secrets
+
+    return mask_secrets(text)
+
+
+def _stored_reason(reason: str | None, *, unjudged: bool) -> str:
+    """A reason as stored: masked when it is a judge's error (`unjudged`,
+    #501), as pipecat wrote it otherwise — a `text_contains` miss quotes the
+    agent, a judge's verdict is its own prose."""
+    return _masked(reason or "") if unjudged else reason or ""
+
+
 def _failures(items: Any) -> list[dict[str, Any]]:
     return [
         {
@@ -185,11 +215,29 @@ def _failures(items: Any) -> list[dict[str, Any]]:
             "expectation_index": f.expectation_index,
             "event_name": f.event_name,
             "kind": f.kind,
-            "reason": f.reason,
+            "reason": _stored_reason(f.reason, unjudged=f.kind == JUDGE_NO_VERDICT),
             "confidence": _confidence(f),
         }
         for f in items or []
     ]
+
+
+def _undecided(reasons: list[str]) -> str:
+    """The `error` of an iteration the judge could not decide."""
+    return "the judge gave no verdict: " + "; ".join(_masked(r) for r in reasons)
+
+
+def _judge_error(failures: Any) -> str | None:
+    """The judge's error when the judge alone kept this iteration from passing.
+
+    Any other failure is a verdict about the agent, and with `stop_on_failure`
+    off a scenario can hold one beside a judge outage: that iteration failed,
+    and the judge's error is still in its `failures`.
+    """
+    failures = list(failures or [])
+    if not failures or any(f.kind != JUDGE_NO_VERDICT for f in failures):
+        return None
+    return _undecided([f"turn {f.turn_index}: {f.reason}" for f in failures])
 
 
 def _entry(iteration: int, **over: Any) -> dict[str, Any]:
@@ -233,10 +281,14 @@ def map_script_result(
     itself, and so do we.
     """
     skipped = getattr(result, "skipped", None)
-    passed = None if skipped is not None else bool(result.passed)
+    judge_error = (
+        None if skipped is not None else _judge_error(getattr(result, "failures", []))
+    )
+    passed = None if skipped is not None or judge_error else bool(result.passed)
     entry = _entry(
         iteration,
         passed=passed,
+        error=judge_error,
         duration_ms=getattr(result, "duration_ms", 0),
         transcript=_transcript_from_script(result, parsed),
         failures=_failures(getattr(result, "failures", [])),
@@ -265,6 +317,27 @@ def map_script_result(
     return IterationOutcome(passed=passed, entry=entry)
 
 
+def _goal_reason(result: Any) -> str:
+    """The goal's reason as stored: masked when the judge gave no verdict on
+    the goal (#501)."""
+    unjudged = getattr(result, "failure_kind", None) == JUDGE_NO_VERDICT
+    return _stored_reason(result.reason, unjudged=unjudged)
+
+
+def _metric_reason(metric: Any) -> str:
+    """A metric's reason as stored: it quotes each unjudged turn's error, so
+    it is masked when any turn went unjudged (#501)."""
+    return _stored_reason(metric.reason, unjudged=_metric_unjudged(metric))
+
+
+def _metric_unjudged(metric: Any) -> bool:
+    """Whether any turn of a metric went unjudged: its reason quotes each
+    unjudged turn's error (#501)."""
+    return getattr(metric, "failure_kind", None) == JUDGE_NO_VERDICT or any(
+        v.verdict == "none" for v in getattr(metric, "verdicts", []) or []
+    )
+
+
 def _metric(metric: Any) -> dict[str, Any]:
     """One quality metric's outcome.
 
@@ -278,7 +351,7 @@ def _metric(metric: Any) -> dict[str, Any]:
         # as "every turn failed".
         "score": metric.score,
         "passed": metric.passed,
-        "reason": metric.reason,
+        "reason": _metric_reason(metric),
         "min_score": metric.min_score,
         # A measured metric (turns, duration, words, latency, function_calls)
         # carries a value and no verdicts; a judged one the reverse.
@@ -289,7 +362,8 @@ def _metric(metric: Any) -> dict[str, Any]:
                 "turn": v.turn,
                 "passed": v.passed,
                 "verdict": v.verdict,
-                "reason": v.reason,
+                # `none`: the judge call failed, and its reason is the error.
+                "reason": _masked(v.reason) if v.verdict == "none" else v.reason,
                 "confidence": _confidence(v),
             }
             for v in getattr(metric, "verdicts", []) or []
@@ -313,7 +387,7 @@ def _simulation_failures(result: Any) -> list[dict[str, Any]]:
             {
                 "kind": "goal",
                 "name": "success",
-                "reason": result.reason or "",
+                "reason": _goal_reason(result),
                 "confidence": _confidence(result),
             }
         )
@@ -321,7 +395,7 @@ def _simulation_failures(result: Any) -> list[dict[str, Any]]:
         {
             "kind": "metric",
             "name": m.name,
-            "reason": m.reason or "",
+            "reason": _metric_reason(m),
             "confidence": None,
         }
         for m in result.metrics or []
@@ -363,13 +437,15 @@ def map_simulation_result(
     says nothing about the agent. Everything else is a verdict, and
     `result.passed` is pipecat's: the goal was met *and* no metric fell short.
     """
-    if getattr(result, "error", None):
+    judge_error = _simulation_judge_error(result)
+    if getattr(result, "error", None) and judge_error is None:
         return errored_entry(iteration, str(result.error), tool_calls=tool_calls)
 
-    passed = bool(result.passed)
+    passed = None if judge_error else bool(result.passed)
     entry = _entry(
         iteration,
         passed=passed,
+        error=judge_error,
         duration_ms=getattr(result, "duration_ms", 0),
         # The persona's turns are `user`, the bot's `assistant` — already the
         # shape a scripted transcript is built into, so one reader serves both.
@@ -381,7 +457,7 @@ def map_simulation_result(
         tool_calls=list(tool_calls or []),
         goal={
             "succeeded": bool(result.succeeded),
-            "reason": result.reason or "",
+            "reason": _goal_reason(result),
             # The goal verdict is flattened onto the result itself (`succeeded`
             # + `reason`), so its confidence reads from there too.
             "confidence": _confidence(result),
@@ -395,6 +471,30 @@ def map_simulation_result(
         persona_claim=_persona_claim(result),
     )
     return IterationOutcome(passed=passed, entry=entry)
+
+
+def _simulation_judge_error(result: Any) -> str | None:
+    """The judge's error when the judge alone kept this simulation from passing.
+
+    Two ways (#501): no verdict on the goal, which pipecat reports as the run's
+    `error` with `failure_kind` `judge_no_verdict`; or a metric short of its
+    `min_score` only because turns went unjudged — a goal the judge denied, or
+    a metric it scored no, is a verdict about the agent. Unlike a harness
+    error, the entry keeps the conversation: it finished, only the judging did
+    not.
+    """
+    if getattr(result, "error", None):
+        if getattr(result, "failure_kind", None) != JUDGE_NO_VERDICT:
+            return None
+        return _undecided([f"the goal: {result.error}"])
+    if not result.succeeded:
+        return None
+    short = [m for m in result.metrics or [] if not m.passed]
+    if not short or any(
+        getattr(m, "failure_kind", None) != JUDGE_NO_VERDICT for m in short
+    ):
+        return None
+    return _undecided([f"{m.name}: {m.reason}" for m in short])
 
 
 def errored_entry(

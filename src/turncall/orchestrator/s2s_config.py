@@ -20,6 +20,7 @@ from turncall.domain.models import (
 )
 from turncall.orchestrator import eleven_realtime, grok_voice
 from turncall.orchestrator.config_warnings import (
+    flux_turns_on_s2s_warning,
     keyterms_on_s2s_warning,
     realtime_keywords,
 )
@@ -32,7 +33,9 @@ _OPENAI_DEFAULT_MODEL = "gpt-realtime-2.1"
 _OPENAI_DEFAULT_VOICE = "alloy"
 _NOVA_SONIC_MODEL = "amazon.nova-2-sonic-v1:0"
 _NOVA_SONIC_VOICE = "matthew"
-_OPENAI_LIVE_MODEL = "gpt-live-1"
+# gpt-live-1.1 (#500): gpt-live-1's successor, same endpoint and price. Only
+# the sentinel moves to it; an agent that named `gpt-live-1` keeps it.
+_OPENAI_LIVE_MODEL = "gpt-live-1.1"
 _GEMINI_LIVE_MODEL = "gemini-3.8-live"
 _GEMINI_LIVE_VOICE = "Charon"
 # Pinned, not pipecat's `grok-voice-latest`: an alias would move a live agent's
@@ -140,6 +143,8 @@ def create_s2s_service(
     provider = config.s2s.provider
     if (ignored := keyterms_on_s2s_warning(config)) is not None:
         logger.warning("keyterms_skipped: {message}", message=ignored["message"])
+    if (ignored := flux_turns_on_s2s_warning(config)) is not None:
+        logger.warning("flux_turns_skipped: {message}", message=ignored["message"])
     if provider == "openai":
         return _create_openai_realtime(config, credentials.api_key("openai"))
     if provider == "google":

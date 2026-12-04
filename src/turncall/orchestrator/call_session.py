@@ -509,6 +509,15 @@ class CallSession:
             # consecutive silences, not silences per call.
             self._idle_strikes = 0
 
+        @aggregator.event_handler("on_user_waiting")  # type: ignore[misc]
+        async def _on_waiting(*_args: object) -> None:
+            # User waiting (#505): quiet while an async tool the caller waits
+            # on runs, or a gpt-live-1 delegation (#506). pipecat times it on
+            # its own timer, armed only with `wait_reassurance` on, whose LLM
+            # extension answers it; it is never a strike, since
+            # `on_user_turn_idle` does not fire then.
+            logger.info("user_waiting", call_id=str(self.call_id))
+
         @aggregator.event_handler("on_user_turn_idle")  # type: ignore[misc]
         async def _on_idle(*_args: object) -> None:
             live = self._live_service()
@@ -517,7 +526,9 @@ class CallSession:
                 # caller with it; pipecat holds the timer for a function call
                 # in this pipeline or background work it announces (1.17), and
                 # a delegation announces none (test_delegation_idle_hold.py).
-                # The relayed answer re-arms it (#257).
+                # The relayed answer re-arms it (#257). Not reached with a
+                # reassuring delegate: its delegations are announced, so the
+                # silence is user waiting instead (#506).
                 logger.info("user_idle_while_delegating", call_id=str(self.call_id))
                 return
             self._idle_strikes += 1

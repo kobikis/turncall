@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from loguru import logger
@@ -27,7 +27,9 @@ from turncall.api.v1.schemas.procedures import (
     ProcedureSchema,
     procedures_refusal_at_api,
 )
+from turncall.domain.cancellable_tools import cancellable_refusal
 from turncall.domain.config_secrets import sanitize_config as _sanitize_config
+from turncall.domain.enums import ToolExecutionMode
 from turncall.domain.ipa import normalize_pronunciations
 from turncall.domain.models import (
     BUILTIN_TOOL_NAMES,
@@ -35,6 +37,7 @@ from turncall.domain.models import (
     MAX_LOADED_SKILLS_RANGE,
     SKILL_NAME_MAX,
     SKILL_NAME_PATTERN,
+    WAIT_REASSURANCE_INTERVAL_RANGE,
     RetentionConfig,
     resolve_delegation,
 )
@@ -45,8 +48,17 @@ from turncall.domain.providers import (
     STT_PROVIDERS,
     TTS_PROVIDERS,
 )
-from turncall.orchestrator import eleven_realtime, grok_voice, xai_config
-from turncall.orchestrator.deepgram_flux import MIXED_FLUX_GROUP, mixes_flux
+from turncall.orchestrator import (
+    eleven_realtime,
+    grok_voice,
+    wait_reassurance,
+    xai_config,
+)
+from turncall.orchestrator.deepgram_flux import (
+    MIXED_FLUX_GROUP,
+    flux_turns_refusal,
+    mixes_flux,
+)
 from turncall.services.skills import LOAD_SKILL
 
 
@@ -67,12 +79,17 @@ class STTConfigSchema(BaseModel):
     extra: dict[str, Any] = Field(default_factory=dict)
     # Backup STTs for a voice call (#223), each a whole STT config of its own.
     failover: list["STTConfigSchema"] = Field(default_factory=list, max_length=5)
+    flux_turns: Literal["flux", "smart_turn"] = Field(
+        default="flux",
+        description="Deepgram Flux (flux-*) only: who ends the caller's turn. "
+        "`flux` (the default) leaves it to Flux; `smart_turn` has Smart Turn "
+        "decide while Flux transcribes, and needs smart_turn_detection: true "
+        "and no eager_eot_threshold.",
+    )
 
     @model_validator(mode="after")
     def validate_failover_flat(self) -> "STTConfigSchema":
         _refuse_nested_failover(self.failover)
-        if mixes_flux(self):
-            raise ValueError(MIXED_FLUX_GROUP)
         return self
 
     @model_validator(mode="after")
@@ -249,6 +266,9 @@ class ToolDefinitionSchema(BaseModel):
     description: str = Field(..., min_length=1, max_length=1024)
     parameters_schema: dict[str, Any] = Field(default_factory=dict)
     execution_mode: str = Field(default="sync", pattern=r"^(sync|async)$")
+    # The model may cancel the call while it runs, through `cancel_<name>`
+    # (#504). Async only; voice only, ignored on text.
+    cancellable: bool = False
     webhook_url: str | None = None
     # When set, tool webhook POSTs are HMAC-signed (X-TurnCall-Signature,
     # same v1= scheme as event webhooks) so the receiver can verify origin.
@@ -266,6 +286,16 @@ class ToolDefinitionSchema(BaseModel):
         if self.name not in BUILTIN_TOOL_NAMES and not self.webhook_url:
             msg = f"Non-built-in tool '{self.name}' requires a webhook_url"
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def cancellable_only_when_async(self) -> "ToolDefinitionSchema":
+        problem = cancellable_refusal(
+            cancellable=self.cancellable,
+            execution_mode=ToolExecutionMode(self.execution_mode),
+        )
+        if problem is not None:
+            raise ValueError(problem)
         return self
 
 
@@ -659,6 +689,31 @@ class AmbienceConfigSchema(BaseModel):
         return str(sound)
 
 
+class WaitReassuranceSchema(BaseModel):
+    """What the agent may say while the caller waits on its work (#505).
+
+    User waiting is the silence after the agent's turn while an async tool
+    it started is still running. After `interval_secs` of it the model is
+    asked whether to reassure the caller — one short line in its own words,
+    such as "still pulling that up" — or to stay silent. Never a step toward
+    hanging up on the caller as `customer_silent`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=False, description="Off unless turned on")
+    interval_secs: float = Field(
+        default=10.0,
+        ge=WAIT_REASSURANCE_INTERVAL_RANGE[0],
+        le=WAIT_REASSURANCE_INTERVAL_RANGE[1],
+        description=(
+            "Seconds of quiet, while the caller waits on the agent's work, "
+            "before the model is asked whether to reassure them; again after "
+            "each reassurance, or each choice to stay silent"
+        ),
+    )
+
+
 class InlineKnowledgeBaseSchema(LinkKnowledgeBaseRequest):
     """An inline agent's knowledge base (#260): the link endpoint's fields,
     validated the same way, with unknown keys refused like the rest of the
@@ -768,6 +823,13 @@ class AgentConfigSchema(BaseModel):
         description="Spoken on the first idle timeout. Cascade speaks it "
         "verbatim; S2S has no TTS stage, so the model is asked to check in.",
     )
+    wait_reassurance: WaitReassuranceSchema = Field(
+        default_factory=WaitReassuranceSchema,
+        description=(
+            "What the agent may say while the caller waits on an async tool. "
+            "Cascade, and an openai_live agent's client delegate"
+        ),
+    )
     interruption_enabled: bool = True
     greeting_interruptible: bool = Field(
         default=True,
@@ -778,7 +840,8 @@ class AgentConfigSchema(BaseModel):
     smart_turn_detection: bool = Field(
         default=True,
         description="Use ML-based turn detection (SmartTurnV3). Not used with a "
-        "Deepgram Flux STT model, which detects the end of the turn itself.",
+        "Deepgram Flux STT model, which detects the end of the turn itself, "
+        "unless its stt.flux_turns is smart_turn.",
     )
     smart_turn_stop_secs: float = Field(
         default=1.0,
@@ -857,6 +920,20 @@ class AgentConfigSchema(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def validate_flux_turns(self) -> "AgentConfigSchema":
+        # Agent-level since #503: `flux_turns: smart_turn` reads the agent's
+        # `smart_turn_detection`. Off S2S, as acceptance has it.
+        if self.pipeline_mode == "s2s":
+            return self
+        if refused := flux_turns_refusal(
+            self.stt, smart_turn_detection=self.smart_turn_detection
+        ):
+            raise ValueError(refused[1])
+        if mixes_flux(self.stt):
+            raise ValueError(MIXED_FLUX_GROUP)
+        return self
+
+    @model_validator(mode="after")
     def validate_s2s_constraints(self) -> "AgentConfigSchema":
         if self.pipeline_mode == "s2s" and self.voicemail_detection.enabled:
             msg = "Voicemail detection is not supported in S2S pipeline mode"
@@ -884,6 +961,11 @@ class AgentConfigSchema(BaseModel):
                     "carry it on"
                 )
                 raise ValueError(msg)
+        has_tools = bool(self.tools or self.mcp_servers) or any(
+            kb.mode == "tool" for kb in self.knowledge_bases
+        )
+        if problem := wait_reassurance.refusal(self, has_tools=has_tools):
+            raise ValueError(problem)
         if (
             self.pipeline_mode == "s2s"
             and self.s2s.provider == "openai_live"

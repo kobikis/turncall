@@ -13,7 +13,7 @@ TurnCall supports multiple providers for each stage of the voice pipeline. Confi
 | **STT** | `deepgram` (default, streaming), `openai`, `elevenlabs`, `cartesia` (Ink, streaming), `assemblyai` (Universal-Streaming), `xai` (streaming) |
 | **LLM** | `openai` (default), `anthropic` (Claude), `google` (Gemini), `xai` (Grok), `ollama` (local), `custom_openai` (any OpenAI-compatible), `openrouter` (multi-model + fallback routing, voice only), `bedrock` (AWS-hosted Anthropic / Meta / Mistral / Amazon models) |
 | **TTS** | `deepgram` (default), `openai`, `elevenlabs`, `cartesia` (Sonic-3.6, streaming, 60+ emotions), `xai` (xAI's voices) |
-| **S2S** | `openai` (Realtime API — optional `base_url` targets an OpenAI-Realtime gateway like Vercel AI Gateway / LiteLLM), `openai_live` (GPT-Live-1, full duplex), `google` (Gemini Live), `aws` (Amazon Nova Sonic 2), `xai` (Grok Voice), `elevenlabs` (Eleven Realtime v1 Mini / Max) |
+| **S2S** | `openai` (Realtime API — optional `base_url` targets an OpenAI-Realtime gateway like Vercel AI Gateway / LiteLLM), `openai_live` (GPT-Live: `gpt-live-1.1` by default, or `gpt-live-1`; full duplex), `google` (Gemini Live), `aws` (Amazon Nova Sonic 2), `xai` (Grok Voice), `elevenlabs` (Eleven Realtime v1 Mini / Max) |
 
 ## STT Configuration
 
@@ -347,7 +347,9 @@ any provider: a missing one is reported before the call starts.
   Cascade only — a speech-to-speech agent hears and speaks for itself, so
   `stt.failover` and `tts.failover` are refused (422). An STT group cannot mix
   Deepgram Flux (`flux-*`) with other models: Flux decides when the caller's
-  turn ends and the others do not.
+  turn ends and the others do not — unless the Flux entry sets
+  `flux_turns: "smart_turn"`, which hands its turns to Smart Turn like the
+  rest. See [Deepgram Flux](/guides/agents#deepgram-flux).
 </Note>
 
 ## AWS Bedrock

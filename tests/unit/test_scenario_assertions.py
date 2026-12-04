@@ -70,10 +70,22 @@ class TestWhatCountsAsAnAssertion:
             # as one that cannot, which is the feature backwards.
             {"event": "llm_marker", "markers": 0},
             {"event": "llm_marker", "marker": "complete", "text_after": False},
+            # A report of what the agent measured, or none: a provider that
+            # never answered measured nothing (#501). Bare or narrowed.
+            {"event": "metrics"},
+            {"event": "metrics", "metric": "ttfb", "processor": "LLM"},
         ],
     )
     def test_a_real_assertion_warns_about_nothing(self, expectation) -> None:
         assert _codes(_scripted(expectation)) == []
+
+    def test_a_metrics_only_scenario_is_not_warned_cannot_fail(self) -> None:
+        """#501: a scenario resting on a latency report can fail."""
+        definition = _scripted(
+            {"event": "metrics", "metric": "ttfb", "check_from": "turn_start"}
+        )
+        assert "scenario_cannot_fail" not in _codes(definition)
+        assert _codes(definition) == []
 
     def test_a_function_call_only_scenario_is_fine(self) -> None:
         """Asserting a call with its arguments is a real assertion — this is

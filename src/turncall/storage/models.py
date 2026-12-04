@@ -419,7 +419,13 @@ class ToolInvocationRow(Base):
     output_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(
         Enum(
-            "pending", "running", "succeeded", "failed", "timed_out", name="tool_status"
+            "pending",
+            "running",
+            "succeeded",
+            "failed",
+            "timed_out",
+            "cancelled",
+            name="tool_status",
         ),
         nullable=False,
         default="pending",
