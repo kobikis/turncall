@@ -17,8 +17,8 @@ on WebRTC, which did not send one).
 
 - **Deepgram transcribes audio evals.** An audio eval's judge can read the
   agent's replies through Deepgram instead of a local Moonshine model, so
-  worker pods download no transcription model: `judge.transcription:
-  {"provider": "deepgram"}` on a scenario, or
+  worker pods download no transcription model:
+  `judge.transcription: {"provider": "deepgram"}` on a scenario, or
   `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` for the platform. Moonshine stays
   the default. A run transcribed differently from the scenario's last one
   carries `judge_changed`. A scenario whose `judge.transcription.service` no
