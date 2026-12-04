@@ -21,7 +21,10 @@ on WebRTC, which did not send one).
   {"provider": "deepgram"}` on a scenario, or
   `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` for the platform. Moonshine stays
   the default. A run transcribed differently from the scenario's last one
-  carries `judge_changed`. See [Evals](/guides/evals#who-transcribes-the-agent).
+  carries `judge_changed`. A scenario whose `judge.transcription.service` no
+  audio run can build is kept and warned about (`transcription_unbuildable`),
+  unless its judge is audio. See
+  [Evals](/guides/evals#who-transcribes-the-agent).
 - **Cancellable async tools**: an async tool marked `cancellable: true` gives
   the model a `cancel_<name>` tool while it runs, so a caller who changes
   their mind has the lookup dropped. The stopped call's invocation ends

@@ -137,7 +137,7 @@ The judge reads the agent's reply through a transcriber. By default that is Moon
 }
 ```
 
-`provider` is `moonshine` or `deepgram`; `model` and `language` are optional and the only other fields. Pipecat's own `service: "moonshine"` or `"whisper"` blocks still work as written. Deepgram's key comes from the project's `deepgram` credential, else `DEEPGRAM_API_KEY` — never from the scenario — and a run with neither errors, naming them.
+`provider` is `moonshine` or `deepgram`; `model` and `language` are optional and the only other fields, and anything else is a `422`. Pipecat's own `service: "moonshine"` or `"whisper"` blocks still work as written. A `service` pipecat cannot build is a `422` when the scenario's judge is audio (`judge.modality: "audio"`); otherwise it is kept, since a text run never reads the block, and the scenario carries a `transcription_unbuildable` warning: an audio run of it errors. Deepgram's key comes from the project's `deepgram` credential, else `DEEPGRAM_API_KEY` — never from the scenario — and a run with neither errors, naming them.
 
 Set it for the platform with `EVAL_BOT_TRANSCRIPTION_PROVIDER=deepgram` on the worker. Precedence is the judge's: the scenario's `judge.transcription`, taken whole, then the platform's, then Moonshine. Nothing changes because a Deepgram key exists. `harness_config` records `bot_transcription` and `bot_transcription_provider`, and a run transcribed differently from the scenario's last audio run with a verdict carries `judge_changed`.
 

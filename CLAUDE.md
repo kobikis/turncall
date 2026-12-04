@@ -2375,7 +2375,13 @@ since only `orchestrator/` imports pipecat anew, the shared aiohttp session, key
 `DEEPGRAM_API_KEY`; none is a `JudgeUnavailable` erroring the run). `provider:
 moonshine` and pipecat's own `service: moonshine|whisper` blocks still work.
 Checked at the API (`transcription.check`, 422): an unknown provider, a
-provider beside a `service`, another key, a bad language, `service: deepgram`.
+provider beside a `service`, another key, a bad language. A `service` pipecat
+cannot build (`service: deepgram`) only where every run builds the block, a
+definition whose `judge.modality` is audio: a text run never reads it, so one
+stored before #502 may have run. Elsewhere it is kept, the scenario read warns
+`transcription_unbuildable` (`transcription.warnings`), and only an audio run
+errors on it — `with_modality` compiles the block for an audio judge alone, so
+a text run of an old definition is untouched.
 `EVAL_BOT_TRANSCRIPTION_PROVIDER` is the platform's block, used in place of
 Moonshine when the scenario names none (`runner._platform_transcription` →
 `with_modality(bot_transcription=)`). `harness_config` records
@@ -2651,7 +2657,8 @@ pinned with the `StartFrame` drop by `test_delegate_wait_reassurance.py`'s
 canaries. `tests/unit/test_delegate_wait_reassurance.py` runs the
 factory's aggregator and live service under pipecat's worker runner with the
 real `BackendLLMWorker` and a scripted delegate model;
-`tests/live/test_live_openai_live_wait_reassurance.py` (OpenAI key).
+`tests/live/test_live_openai_live_wait_reassurance.py` (both GPT-Live models,
+`tests/gpt_live_models.py`; OpenAI key).
 
 ### MCP Tools (Model Context Protocol)
 Connect agents to MCP servers for auto-discovered tools. Tools are fetched at call start via `tools/list` and registered alongside webhook/builtin tools.
