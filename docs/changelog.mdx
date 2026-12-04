@@ -28,6 +28,13 @@ on WebRTC, which did not send one).
   `cancelled` (a new status), the cancel is recorded as its own invocation,
   and an eval never mocks it. Voice only.
   [Tools](/guides/tools#cancellable-async-tools)
+- **Wait reassurance**: with `wait_reassurance: {"enabled": true}` on a
+  cascade agent, a caller waiting on a slow async tool hears one short line in
+  the agent's own words ("Still pulling that up") every `interval_secs` (10 by
+  default), or nothing when the model judges a reassurance would be odd. A
+  waiting caller is never counted as silent. Refused on speech-to-speech
+  agents other than a gpt-live-1 client delegate. See
+  [Agents](/guides/agents#while-the-caller-waits-on-the-agent).
 
 ## Changed
 

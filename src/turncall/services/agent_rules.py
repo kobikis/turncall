@@ -3,9 +3,9 @@
 What a refusal and a warning are, and the rules that produce them. The rules
 are not rewritten here: each keeps its own function and message
 (`xai_config.llm_refusal` / `tts_refusal`, `grok_voice.refusal`,
-`deepgram_flux.mixes_flux`, `eleven_realtime`'s, the domain
-`procedures_refusal` and `cancellable_refusal`), so the API and acceptance
-say the same words. Every origin applies all of them;
+`deepgram_flux.mixes_flux`, `eleven_realtime`'s, `wait_reassurance.refusal`,
+the domain `procedures_refusal` and `cancellable_refusal`), so the API and
+acceptance say the same words. Every origin applies all of them;
 `services/agent_acceptance` decides the rest.
 
 The agent's `llm` rules apply only where an `llm` is built: on cascade, and
@@ -42,7 +42,12 @@ from pydantic import ValidationError
 from turncall.domain.cancellable_tools import cancellable_refusal
 from turncall.domain.models import AgentConfig, resolve_delegation
 from turncall.domain.procedure_graph import procedures_refusal
-from turncall.orchestrator import eleven_realtime, grok_voice, xai_config
+from turncall.orchestrator import (
+    eleven_realtime,
+    grok_voice,
+    wait_reassurance,
+    xai_config,
+)
 from turncall.orchestrator.config_warnings import (
     knowledge_mode_warning,
     procedures_on_s2s_warning,
@@ -116,15 +121,19 @@ def first_rule_refusal(
     return None
 
 
+def _has_tools(config: AgentConfig, kb_modes: Sequence[str]) -> bool:
+    """The tools a call will advertise, predicted as the module docstring
+    says: `tools`, `mcp_servers` before discovery, and a tool-mode knowledge
+    base, inline or linked (#484)."""
+    return bool(config.tools or config.mcp_servers or "tool" in kb_modes)
+
+
 def _builds_an_llm(config: AgentConfig, kb_modes: Sequence[str]) -> bool:
     """Cascade builds the agent's `llm`; so does gpt-live-1 for a client
-    delegate (#244). No other S2S agent builds it. Its tools are predicted
-    as the module docstring says: `tools`, `mcp_servers` before discovery,
-    and a tool-mode knowledge base, inline or linked (#484)."""
+    delegate (#244). No other S2S agent builds it."""
     if config.pipeline_mode != "s2s":
         return True
-    has_tools = bool(config.tools or config.mcp_servers or "tool" in kb_modes)
-    delegation = resolve_delegation(config.s2s, has_tools=has_tools)
+    delegation = resolve_delegation(config.s2s, has_tools=_has_tools(config, kb_modes))
     return delegation is not None and delegation.mode == "client"
 
 
@@ -176,6 +185,14 @@ def _realtime(config: AgentConfig, _kb_modes: Sequence[str]) -> Iterator[AgentRe
         yield AgentRefusal(problem, "s2s")
 
 
+def _wait_reassurance(
+    config: AgentConfig, kb_modes: Sequence[str]
+) -> Iterator[AgentRefusal]:
+    has_tools = _has_tools(config, kb_modes)
+    if problem := wait_reassurance.refusal(config, has_tools=has_tools):
+        yield AgentRefusal(problem, "wait_reassurance")
+
+
 def _procedures(
     config: AgentConfig, _kb_modes: Sequence[str]
 ) -> Iterator[AgentRefusal]:
@@ -204,6 +221,7 @@ _RULES: tuple[Rule, ...] = (
     _xai_llm,
     _xai_tts,
     _realtime,
+    _wait_reassurance,
     _procedures,
     _cancellable_tools,
 )

@@ -36,6 +36,7 @@ from turncall.domain.models import (
     MAX_LOADED_SKILLS_RANGE,
     SKILL_NAME_MAX,
     SKILL_NAME_PATTERN,
+    WAIT_REASSURANCE_INTERVAL_RANGE,
     RetentionConfig,
     resolve_delegation,
 )
@@ -46,7 +47,12 @@ from turncall.domain.providers import (
     STT_PROVIDERS,
     TTS_PROVIDERS,
 )
-from turncall.orchestrator import eleven_realtime, grok_voice, xai_config
+from turncall.orchestrator import (
+    eleven_realtime,
+    grok_voice,
+    wait_reassurance,
+    xai_config,
+)
 from turncall.orchestrator.deepgram_flux import MIXED_FLUX_GROUP, mixes_flux
 from turncall.services.skills import LOAD_SKILL
 
@@ -670,6 +676,31 @@ class AmbienceConfigSchema(BaseModel):
         return str(sound)
 
 
+class WaitReassuranceSchema(BaseModel):
+    """What the agent may say while the caller waits on its work (#505).
+
+    User waiting is the silence after the agent's turn while an async tool
+    it started is still running. After `interval_secs` of it the model is
+    asked whether to reassure the caller — one short line in its own words,
+    such as "still pulling that up" — or to stay silent. Never a step toward
+    hanging up on the caller as `customer_silent`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=False, description="Off unless turned on")
+    interval_secs: float = Field(
+        default=10.0,
+        ge=WAIT_REASSURANCE_INTERVAL_RANGE[0],
+        le=WAIT_REASSURANCE_INTERVAL_RANGE[1],
+        description=(
+            "Seconds of quiet, while the caller waits on the agent's work, "
+            "before the model is asked whether to reassure them; again after "
+            "each reassurance, or each choice to stay silent"
+        ),
+    )
+
+
 class InlineKnowledgeBaseSchema(LinkKnowledgeBaseRequest):
     """An inline agent's knowledge base (#260): the link endpoint's fields,
     validated the same way, with unknown keys refused like the rest of the
@@ -778,6 +809,13 @@ class AgentConfigSchema(BaseModel):
         max_length=500,
         description="Spoken on the first idle timeout. Cascade speaks it "
         "verbatim; S2S has no TTS stage, so the model is asked to check in.",
+    )
+    wait_reassurance: WaitReassuranceSchema = Field(
+        default_factory=WaitReassuranceSchema,
+        description=(
+            "What the agent may say while the caller waits on an async tool. "
+            "Cascade, and an openai_live agent's client delegate"
+        ),
     )
     interruption_enabled: bool = True
     greeting_interruptible: bool = Field(
@@ -907,6 +945,11 @@ class AgentConfigSchema(BaseModel):
                     "carry it on"
                 )
                 raise ValueError(msg)
+        has_tools = bool(self.tools or self.mcp_servers) or any(
+            kb.mode == "tool" for kb in self.knowledge_bases
+        )
+        if problem := wait_reassurance.refusal(self, has_tools=has_tools):
+            raise ValueError(problem)
         if (
             self.pipeline_mode == "s2s"
             and self.s2s.provider == "openai_live"

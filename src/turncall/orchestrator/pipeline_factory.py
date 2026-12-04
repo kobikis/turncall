@@ -45,6 +45,7 @@ from turncall.orchestrator.procedures import (
     move_after_speech_stage,
     procedure_window_stage,
 )
+from turncall.orchestrator.wait_reassurance import with_wait_reassurance
 from turncall.services.credentials import Credentials
 from turncall.services.llm_models import resolve_llm_model
 from turncall.services.tool_mocks import ToolMocks
@@ -1593,11 +1594,14 @@ def create_pipeline(
             model=config.llm.model,
         )
 
-    llm = _create_llm_stage(
-        config,
-        credentials,
-        byom_settings=byom_settings,
-        system_instruction=system_instruction,
+    llm = with_wait_reassurance(
+        _create_llm_stage(
+            config,
+            credentials,
+            byom_settings=byom_settings,
+            system_instruction=system_instruction,
+        ),
+        config.wait_reassurance,
     )
     tts = _create_tts_stage(config, credentials)
 

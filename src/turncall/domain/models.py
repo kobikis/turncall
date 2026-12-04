@@ -270,6 +270,29 @@ class AmbienceConfig(DomainModel):
     volume: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
+# What `wait_reassurance.interval_secs` may be, in seconds: the API's bound
+# and an inline agent's, so a call-init answer cannot set what the API refuses.
+WAIT_REASSURANCE_INTERVAL_RANGE = (1.0, 300.0)
+
+
+class WaitReassuranceConfig(DomainModel):
+    """What the agent may say while the caller waits on its work (#505).
+
+    **User waiting** is the silence after the agent's turn while work the
+    caller waits on is still running (an async tool); after `interval_secs`
+    of it the model is asked whether to say one short line in its own words
+    ("still pulling that up") or nothing. Off by default. 10 s is pipecat's
+    own default interval. Cascade, and gpt-live-1's client delegate (#506).
+    """
+
+    enabled: bool = False
+    interval_secs: float = Field(
+        default=10.0,
+        ge=WAIT_REASSURANCE_INTERVAL_RANGE[0],
+        le=WAIT_REASSURANCE_INTERVAL_RANGE[1],
+    )
+
+
 class SuccessEvaluationConfig(DomainModel):
     """How to evaluate call success."""
 
@@ -472,6 +495,9 @@ class AgentConfig(DomainModel):
     # timeouts".
     user_idle_timeout_ms: int = 10000
     idle_message: str = "Are you still there?"
+    wait_reassurance: WaitReassuranceConfig = Field(
+        default_factory=WaitReassuranceConfig
+    )
     interruption_enabled: bool = True
     # False: the caller is not heard until the agent's first reply has played,
     # so a noise at connect cannot cut the greeting off. Cascade only.
