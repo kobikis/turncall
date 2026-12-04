@@ -126,10 +126,10 @@ def provider_of(transcriber: dict[str, Any] | None) -> str | None:
 
 def _language(value: Any) -> Any:
     """A language code as pipecat's `Language`."""
-    from pipecat.transcriptions.language import Language
+    from turncall.orchestrator.eval_services import language_code
 
     try:
-        return Language(str(value).strip())
+        return language_code(value)
     except ValueError as exc:
         raise ScenarioError(
             f"judge.transcription.language {value!r} is not a language code "
@@ -145,10 +145,9 @@ def deepgram(config: dict[str, Any]) -> Any:
     resolves as the judge's does (project credential, then `DEEPGRAM_API_KEY`),
     and never from the scenario.
     """
-    from pipecat.services.deepgram.stt import DeepgramSegmentedSTTService
-
     from turncall.adapters.aiohttp_client import get_aiohttp_session
     from turncall.evals.judges import JudgeUnavailable
+    from turncall.orchestrator.eval_services import deepgram_segmented_stt
     from turncall.services.credentials import current
 
     api_key = current().api_key("deepgram")
@@ -158,15 +157,12 @@ def deepgram(config: dict[str, Any]) -> Any:
             "for this project (a deepgram project credential) or set "
             "DEEPGRAM_API_KEY"
         )
-    settings: dict[str, Any] = {}
-    if config.get("model"):
-        settings["model"] = config["model"]
-    if config.get("language"):
-        settings["language"] = _language(config["language"])
-    return DeepgramSegmentedSTTService(
+    language = config.get("language")
+    return deepgram_segmented_stt(
         api_key=api_key,
         # Borrowed, never closed here: the process's shared session.
         aiohttp_session=get_aiohttp_session(),
         base_url=DEEPGRAM_BASE_URL,
-        settings=DeepgramSegmentedSTTService.Settings(**settings),
+        model=config.get("model") or None,
+        language=_language(language) if language else None,
     )
