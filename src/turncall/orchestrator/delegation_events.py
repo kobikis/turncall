@@ -50,6 +50,12 @@ gpt-live-1 have both said goodbye and nothing is in flight, the call waits
 `_UNENDED_GOODBYE_SECS` for an ending tool and then ends itself, after the reply
 playing, recorded as the agent's end. Only for an agent that offers `end_call`.
 `test_goodbye_without_end_call.py`.
+
+Wait reassurance (#506): with a reassuring delegate, each run of client
+delegations is announced as background work, so pipecat times the caller's
+silence as user waiting rather than idle; the call's `UserWaitingFrame` is
+handed to the delegate, and its line relayed here as commentary
+(`delegate_reassurance`). `test_delegate_wait_reassurance.py`.
 """
 
 from __future__ import annotations
@@ -62,8 +68,17 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+from pipecat.frames.frames import (
+    BackgroundWorkFinishedFrame,
+    BackgroundWorkStartedFrame,
+    Frame,
+    LLMMarkerResponseFrame,
+    UserWaitingFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.openai.live import events
 from pipecat.services.openai.live.llm import ClientDelegation, OpenAILiveLLMService
+from pipecat.turns.wait_reassurance.llm_extension import WAIT_REASSURANCE_SILENT_MARK
 from pipecat.utils.errors import ErrorCategory
 from pipecat.workers.llm.backend_llm_worker import BackendError
 
@@ -92,6 +107,8 @@ _GOODBYE_HOLD_SECS = 5.0
 # ~1-2 s of its reply (5/5 runs); one running or waiting holds the wait, and its
 # end starts it again.
 _UNENDED_GOODBYE_SECS = 4.0
+# The background work a run of client delegations is announced as (#506).
+_DELEGATION_WORK = "openai_live_delegation"
 # `call.ended`'s reason when the call ended itself on an unended goodbye.
 GOODBYE_WITHOUT_END_CALL = "goodbye_without_end_call"
 _FAREWELL = re.compile(
@@ -153,6 +170,12 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
         self._agent_said_bye = False
         self._goodbye_wait: asyncio.Task[None] | None = None
         self._record_unended_goodbye: Callable[[], Awaitable[None]] | None = None
+        # Wait reassurance (#506): whether the delegate reassures, whether a
+        # run of client delegations is announced as background work, and the
+        # delegation the delegate was last asked to reassure about.
+        self._reassures = False
+        self._work_announced = False
+        self._reassuring_for: str | None = None
 
     @property
     def delegate_llm(self) -> Any:
@@ -177,6 +200,7 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
             self._responses_started[delegation.id] = started
         elif delegation.target == "client" and client:
             self._client[delegation.id] = _ClientDelegation(created=started)
+            await self._announce_work()
         await super()._handle_evt_delegation_created(evt)
         if delegation.target == "client" and not client:
             await self._completed("client", started, "declined")
@@ -216,6 +240,7 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
         tracked = self._client.pop(current.id, None) if current is not None else None
         if current is None or tracked is None:
             await super()._finish_delegation()
+            await self._work_done_if_idle()
             return
         ended = time.monotonic()
         # pipecat clears the timeout task before it finishes a timed-out
@@ -243,6 +268,7 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
                 await gate.queue_frame(HangupArmFrame(current_reply=True))
         await self._completed("client", tracked.created, outcome, ended)
         await super()._finish_delegation()
+        await self._work_done_if_idle()
         await self._wait_for_end_call()
 
     async def _abandon_delegations(self) -> None:
@@ -253,6 +279,81 @@ class DelegationTrackingLiveService(OpenAILiveLLMService):
                 await self.cancel_task(tracked.goodbye_hold)
         self._client.clear()
         await super()._abandon_delegations()
+        await self._work_done_if_idle()
+
+    # --- Wait reassurance (#506) ---
+
+    def reassure_while_delegating(self) -> None:
+        """The delegate reassures: announce client delegations as background
+        work, and hand it the call's user waiting (`delegate_reassurance`)."""
+        self._reassures = True
+
+    async def _announce_work(self) -> None:
+        if self._reassures and not self._work_announced:
+            self._work_announced = True
+            await self.broadcast_frame(
+                BackgroundWorkStartedFrame, work_id=_DELEGATION_WORK
+            )
+
+    async def _work_done_if_idle(self) -> None:
+        if self._work_announced and not self._client:
+            self._work_announced = False
+            await self.broadcast_frame(
+                BackgroundWorkFinishedFrame, work_id=_DELEGATION_WORK
+            )
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, UserWaitingFrame) and self._reassures:
+            await self._ask_for_reassurance(frame.quiet_secs)
+
+    async def _ask_for_reassurance(self, quiet_secs: float) -> None:
+        """The caller has waited `interval_secs` on a delegation: the delegate decides."""
+        current = self._current_delegation
+        backend = getattr(self._delegation, "backend", None)
+        if self._ending_gate() is not None:
+            return
+        if current is None or not hasattr(backend, "queue_frame"):
+            # Waiting behind nothing it can ask about yet: start over.
+            if self.delegating:
+                await self._restart_wait()
+            return
+        self._reassuring_for = current.id
+        await backend.queue_frame(UserWaitingFrame(quiet_secs=quiet_secs))
+
+    async def relay_reassurance(self, line: str | None) -> None:
+        """The delegate's decision: `line` to say, as commentary, or silence.
+
+        Dropped when the delegation it was asked about is over or answered,
+        or the call is ending. Not an answer: `answered` stays as it was.
+        """
+        current = self._current_delegation
+        asked, self._reassuring_for = self._reassuring_for, None
+        if self._ending_gate() is not None:
+            return
+        if (
+            line
+            and current is not None
+            and current.id == asked
+            and not current.answered
+        ):
+            logger.info("wait_reassurance: relaying the delegate's line")
+            await self._send_context_append(current.id, line, spoken=True)
+            # gpt-live-1 speaking it starts the interval over.
+            return
+        logger.info("wait_reassurance: nothing to relay (silence, or too late)")
+        if self.delegating:
+            await self._restart_wait()
+
+    async def _restart_wait(self) -> None:
+        """Start the call's waiting interval over, as a reply left unspoken does."""
+        mark = WAIT_REASSURANCE_SILENT_MARK
+        await self.push_frame(
+            LLMMarkerResponseFrame(
+                raw=mark, marker=mark, kind="silent", markers=[mark]
+            ),
+            FrameDirection.UPSTREAM,
+        )
 
     @property
     def delegating(self) -> bool:

@@ -35,6 +35,11 @@ on WebRTC, which did not send one).
   waiting caller is never counted as silent. Refused on speech-to-speech
   agents other than a gpt-live-1 client delegate. See
   [Agents](/guides/agents#while-the-caller-waits-on-the-agent).
+- **Wait reassurance on gpt-live-1**: an `openai_live` agent with a client
+  delegate and `wait_reassurance` on reassures a caller waiting on a slow
+  delegation: the delegate writes the line (or chooses silence) and
+  gpt-live-1 says it. See
+  [Agents](/guides/agents#while-the-caller-waits-on-the-agent).
 
 ## Changed
 
