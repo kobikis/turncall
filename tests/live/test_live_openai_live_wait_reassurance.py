@@ -38,6 +38,13 @@ pytestmark = [pytest.mark.live, pytest.mark.asyncio]
 
 _TOOL_SECS = 14.0
 _REPLY = {"expect": [{"event": "response", "within_ms": 30000}]}
+# Each reassurance is a `response` too, so the wait for the answer gets a slot
+# per possible reassurance: `_TOOL_SECS` over the interval, and spare. A slot
+# left over fails on its timeout and stops the script (pipecat's
+# `stop_on_failure`), so a passing run waits out one, kept short: a
+# reassurance follows a quiet `interval_secs`.
+_WAITING = {"expect": [{"event": "response", "within_ms": 15000}]}
+_WAITING_SLOTS = 8
 
 
 class _SlowAvailability:
@@ -65,6 +72,18 @@ class _SlowAvailability:
     async def _answer(self, _request: web.Request) -> web.Response:
         await asyncio.sleep(_TOOL_SECS)
         return web.json_response({"available": ["20:00"]})
+
+
+@pytest.fixture(autouse=True)
+async def _close_shared_clients() -> Any:
+    """The tool's webhook goes out on the process's shared HTTP client, bound
+    to the loop that made it; each parametrized run has a loop of its own."""
+    yield
+    from turncall.adapters.aiohttp_client import close_aiohttp_session
+    from turncall.adapters.http_client import close_http_client
+
+    await close_http_client()
+    await close_aiohttp_session()
 
 
 @pytest.fixture
@@ -110,14 +129,17 @@ async def test_a_caller_waiting_on_a_slow_delegate_hears_a_reassurance(
                     "description": "Check which tables are free tonight.",
                     "parameters_schema": {"type": "object", "properties": {}},
                     "webhook_url": tool.url,
+                    # Past `_TOOL_SECS`: the default 10 s timed the lookup
+                    # out, and the delegate retried it until the delegation
+                    # itself timed out, never answering.
+                    "timeout_seconds": 30,
                 }
             ],
         }
         turns = [
             _REPLY,
             {"user": "Hi, do you have a table for two tonight?", **_REPLY},
-            _REPLY,
-            _REPLY,
+            *[_WAITING] * _WAITING_SLOTS,
         ]
         parsed = scenario_mod.parse(
             scenario_mod.with_modality({"turns": turns}, EvalModality.AUDIO),
@@ -142,7 +164,8 @@ async def test_a_caller_waiting_on_a_slow_delegate_hears_a_reassurance(
     assert set(built_live_models) == {expected_model}, built_live_models
     replies = [e["text"] for e in result.events_seen if e["type"] == "response"]
     answer = next(
-        (i for i, r in enumerate(replies) if re.search(r"\b8\b|eight", r.lower())),
+        # "8", "8pm", "8:00" or "eight"; not "28".
+        (i for i, r in enumerate(replies) if re.search(r"\b8(?!\d)|eight", r.lower())),
         None,
     )
     assert answer is not None, replies
