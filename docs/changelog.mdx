@@ -40,6 +40,12 @@ on WebRTC, which did not send one).
 
 ## Fixed
 
+- **A judge that could not decide no longer fails your eval.** When both of
+  the judge's calls fail (a provider out of credits, a key it refuses), the
+  iteration is `errored`, not `failed`: its `error` is the judge's error with
+  any credential masked, and `turncall eval` exits `2`, not `1`. A scenario
+  resting on a `metrics` expectation is no longer warned
+  `scenario_cannot_fail`.
 - **A voice that fails while it is a reply ahead now loses nothing.** When an
   agent's TTS was written off for a reply with no audio and its backup took
   over, a reply the first voice had already been handed could be lost, or
