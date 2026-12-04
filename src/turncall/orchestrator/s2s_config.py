@@ -32,7 +32,9 @@ _OPENAI_DEFAULT_MODEL = "gpt-realtime-2.1"
 _OPENAI_DEFAULT_VOICE = "alloy"
 _NOVA_SONIC_MODEL = "amazon.nova-2-sonic-v1:0"
 _NOVA_SONIC_VOICE = "matthew"
-_OPENAI_LIVE_MODEL = "gpt-live-1"
+# gpt-live-1.1 (#500): gpt-live-1's successor, same endpoint and price. Only
+# the sentinel moves to it; an agent that named `gpt-live-1` keeps it.
+_OPENAI_LIVE_MODEL = "gpt-live-1.1"
 _GEMINI_LIVE_MODEL = "gemini-3.8-live"
 _GEMINI_LIVE_VOICE = "Charon"
 # Pinned, not pipecat's `grok-voice-latest`: an alias would move a live agent's

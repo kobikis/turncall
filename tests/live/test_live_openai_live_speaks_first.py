@@ -1,4 +1,4 @@
-"""gpt-live-1 speaks first, over the eval loopback (#248).
+"""gpt-live-1 and gpt-live-1.1 speak first, over the eval loopback (#248, #500).
 
 The caller says nothing: the first turn has no `user:`, so the only way it
 passes is the agent opening the call by itself. The opening now reaches
@@ -9,6 +9,9 @@ commentary once the session starts. Measured before it, an agent with no
 #243's eval saw it stay silent. With it: 25/25 (24 word for word) and 20/20,
 the greeting starting ~0.8s after the session does (from ~1.6s). Several runs
 per config, because a model that greets "sometimes" is the bug.
+
+Each config runs on the default model, gpt-live-1.1 (#500), and on a named
+gpt-live-1, which an agent tuned on it keeps.
 
 Audio modality: gpt-live-1 is heard, not read (see
 `test_live_openai_live_delegation.py`).
@@ -21,6 +24,7 @@ from uuid import uuid4
 
 import pytest
 from tests.accepted import accepted
+from tests.gpt_live_models import GPT_LIVE_MODELS, openai_live_s2s
 
 from turncall.config.settings import Settings
 from turncall.domain.enums import EvalKind, EvalModality
@@ -43,17 +47,23 @@ def session_factory() -> Any:
 _GREETING = "Thanks for calling Luigi's, this is Marco speaking."
 
 
+@GPT_LIVE_MODELS
 @pytest.mark.parametrize(
     "first_message", [_GREETING, None], ids=["first_message", "no_first_message"]
 )
 async def test_the_agent_opens_the_call_unprompted(
-    openai_key: str, session_factory: Any, first_message: str | None
+    openai_key: str,
+    session_factory: Any,
+    built_live_models: list[str],
+    first_message: str | None,
+    live_model: str | None,
+    expected_model: str,
 ) -> None:
     blob = {
         "pipeline_mode": "s2s",
         "system_prompt": "You are the receptionist at Luigi's restaurant.",
         "first_message": first_message,
-        "s2s": {"provider": "openai_live"},
+        "s2s": openai_live_s2s(live_model),
     }
     target = ResolvedTarget(
         project_id=uuid4(),
@@ -85,6 +95,7 @@ async def test_the_agent_opens_the_call_unprompted(
         if not result.passed:
             silent.append([str(f) for f in result.failures])
         greetings += [e["text"] for e in result.events_seen if e["type"] == "response"]
+    assert set(built_live_models) == {expected_model}, built_live_models
     assert not silent, f"{len(silent)}/{_RUNS} runs did not greet: {silent}"
 
     if first_message:
