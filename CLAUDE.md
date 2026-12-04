@@ -2296,7 +2296,7 @@ one target.
   those — or a simulation whose goal, or a metric short of its `min_score`,
   went unjudged — is `errored`, its `error` `the judge gave no verdict: ...`
   with credentials masked (`result_mapping._masked`, pipecat's
-  `redact_secrets`), the transcript kept; the CLI exits 2. A real failure
+  `redact_secrets` through `orchestrator/eval_services`), the transcript kept; the CLI exits 2. A real failure
   beside it keeps the iteration `failed`.
 - **Three snapshots per run**: `resolved_config`, `resolved_scenario`,
   `harness_config`. ADR-0017's rule one level out. `resolved_config` carries
@@ -2367,7 +2367,8 @@ and a scenario's own `user.speech:` / `judge.transcription:` always wins.
 The transcriber can be hosted instead (#502, `evals/transcription.py`):
 `judge.transcription: {provider: deepgram, model?, language?}` — a typed
 provider, like the judge's, compiled at run time to a factory TurnCall ships
-(pipecat's `DeepgramSegmentedSTTService`, the shared aiohttp session, key by
+(pipecat's `DeepgramSegmentedSTTService`, built in `orchestrator/eval_services`
+since only `orchestrator/` imports pipecat anew, the shared aiohttp session, key by
 `credentials.current()`: project `deepgram` credential, then
 `DEEPGRAM_API_KEY`; none is a `JudgeUnavailable` erroring the run). `provider:
 moonshine` and pipecat's own `service: moonshine|whisper` blocks still work.
@@ -2594,7 +2595,7 @@ Optional `webhook_secret`: when set, each POST is HMAC-signed (`X-TurnCall-Signa
 
 `execution_mode` (voice only): `sync` (default) cancels an in-flight call when the caller talks over the agent; `async` lets it finish and delivers the result when it arrives — for a lookup slower than the conversation. Maps to Pipecat's `cancel_on_interruption`. Text turns are request/response, so the field is ignored there.
 
-`cancellable` (#504, voice only, ignored on text): an async tool marked so is registered with pipecat's `cancellable_by_llm`, whose `AsyncToolLLMExtension` offers the model `cancel_<name>` (and its instructions) while a call of it runs. On a sync tool it is a 422, and the same rule (`domain/cancellable_tools.cancellable_refusal`), applied by agent acceptance, refuses a call-init inline agent at call-init (field `tools[i]`). An agent tool already named `cancel_<name>` keeps the name and no cancel tool is offered (pipecat's rule; `cancel_tool_names` mirrors it). The cancel tools are pipecat's: `tool_bridge.record_cancels` wraps the extension instance's `_cancel` with `recorded_tool(never_mocked=True)` before the first cancellable tool is registered (a private method, pinned by `tests/unit/test_cancellable_tools.py`), so each cancel is an invocation of its own and an eval runs it whatever its mocks say (`applied`; its mock is ignored with `mock_ignored`, `run_warnings.warn_never_mocked(cancel_tools=)`).
+`cancellable` (#504, voice only, ignored on text): an async tool marked so is registered with pipecat's `cancellable_by_llm`, whose `AsyncToolLLMExtension` offers the model `cancel_<name>` (and its instructions) while a call of it runs. On a sync tool it is a 422, and the same rule (`domain/cancellable_tools.cancellable_refusal`), applied by agent acceptance, refuses a call-init inline agent at call-init (field `tools[i]`). An agent tool already named `cancel_<name>` keeps the name and no cancel tool is offered (pipecat's rule; `cancel_tool_names` mirrors it). The cancel tools are pipecat's: `orchestrator/tool_cancels.record_cancels` wraps the extension instance's `_cancel` with `tool_bridge.recorded_cancel_tool` before the first cancellable tool is registered (a private method, pinned by `tests/unit/test_cancellable_tools.py`), so each cancel is an invocation of its own and an eval runs it whatever its mocks say (`applied`; its mock is ignored with `mock_ignored`, `run_warnings.warn_never_mocked(cancel_tools=)`).
 
 **Wait reassurance** (#505, `orchestrator/wait_reassurance.py`): agent config
 `wait_reassurance: {enabled, interval_secs}` (off; 10 s, pipecat's default;
@@ -2620,8 +2621,8 @@ LLM, every failover member, gets `DelegateWaitReassurance`, the extension's
 subclass (pipecat's instruction and prompt), and the delegate decides. It runs
 in pipecat's backend worker, outside the call's pipeline, so the parts are
 joined by hand (`wire_delegate_reassurance`): the live service
-(`DelegationTrackingLiveService`, told by `reassure_while_delegating`)
-broadcasts `BackgroundWorkStartedFrame` when a run of client delegations
+(`DelegationTrackingLiveService`, told by `reassure_while_delegating`, through
+its `ReassuranceRelay`) broadcasts `BackgroundWorkStartedFrame` when a run of client delegations
 starts and `BackgroundWorkFinishedFrame` when none is left, and the call's S2S
 user aggregator gets `user_waiting_timeout=interval_secs`, so the caller's
 silence is user waiting, timed in front of gpt-live-1 — never idle, so the
@@ -2683,7 +2684,7 @@ Tools run on voice **and** text, on every LLM provider — OpenAI-compatible (`t
 ### Tool Invocation Recording
 All tool calls (webhook + MCP + builtin, and `query_knowledge` and the `cancel_<name>` tools via `tool_bridge.recorded_tool` on voice) are recorded in `tool_invocations` with input, output, status, latency_ms, and dispatched as `tool.result` events.
 
-A webhook or MCP call stopped while it ran — pipecat cancels its handler: the model's `cancel_<name>`, the caller talking over a sync tool, the call ending — is recorded `cancelled` (`ToolExecutionStatus.CANCELLED`, #504; `tool_bridge._stopped_is_recorded`), output `{"cancelled": true}`. It used to leave no row. The `tool_status` PG enum gained the value in migration `c3e7a9d1f5b8`.
+A webhook or MCP call stopped while it ran — pipecat cancels its handler: the model's `cancel_<name>`, the caller talking over a sync tool, the call ending — is recorded `cancelled` (`ToolExecutionStatus.CANCELLED`, #504; `tool_cancels.stopped_is_recorded`), output `{"cancelled": true}`. It used to leave no row. The `tool_status` PG enum gained the value in migration `c3e7a9d1f5b8`.
 
 A row belongs to a **voice call** (`call_id`) or a **text session** (`session_id`) — a CHECK enforces exactly one. Read them back with `GET /v1/tools/invocations/{call_id}` or `GET /v1/chat/sessions/{session_id}/tool-invocations`.
 

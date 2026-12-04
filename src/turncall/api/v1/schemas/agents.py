@@ -29,6 +29,7 @@ from turncall.api.v1.schemas.procedures import (
 )
 from turncall.domain.cancellable_tools import cancellable_refusal
 from turncall.domain.config_secrets import sanitize_config as _sanitize_config
+from turncall.domain.enums import ToolExecutionMode
 from turncall.domain.ipa import normalize_pronunciations
 from turncall.domain.models import (
     BUILTIN_TOOL_NAMES,
@@ -290,7 +291,8 @@ class ToolDefinitionSchema(BaseModel):
     @model_validator(mode="after")
     def cancellable_only_when_async(self) -> "ToolDefinitionSchema":
         problem = cancellable_refusal(
-            cancellable=self.cancellable, execution_mode=self.execution_mode
+            cancellable=self.cancellable,
+            execution_mode=ToolExecutionMode(self.execution_mode),
         )
         if problem is not None:
             raise ValueError(problem)

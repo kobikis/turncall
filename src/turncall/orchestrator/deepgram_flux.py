@@ -138,7 +138,7 @@ def create_flux_stt(
     settings: dict[str, Any],
     sample_rate: int,
     interruptions: bool,
-    follows_smart_turn: bool = False,
+    follows_smart_turn: bool,
 ) -> Any:
     """The Flux service, with `settings` mapped onto its declared fields.
 

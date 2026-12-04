@@ -22,6 +22,7 @@ from turncall.domain.cancellable_tools import (
 )
 from turncall.domain.models import AgentConfig, ToolDefinition
 from turncall.evals.run_warnings import warn_never_mocked, warn_unmatched_mocks
+from turncall.orchestrator.tool_cancels import stopped_is_recorded
 from turncall.services.chat_tools import build_chat_tools
 
 pytestmark = pytest.mark.unit
@@ -166,7 +167,7 @@ async def test_a_text_turn_offers_no_cancel_tool() -> None:
 
 
 def test_pipecats_cancel_tools_are_built_with_the_instances_cancel_handler() -> None:
-    """`tool_bridge.record_cancels` replaces `_cancel` on the extension
+    """`tool_cancels.record_cancels` replaces `_cancel` on the extension
     instance: pipecat must still read it each time it builds the cancel
     tools. Fails when pipecat renames or rebinds it."""
     from pipecat.services.async_tool_llm_extension import AsyncToolLLMExtension
@@ -224,8 +225,9 @@ async def test_a_tool_stopped_while_it_ran_is_recorded_cancelled(monkeypatch) ->
         return "never"
 
     task = asyncio.create_task(
-        tool_bridge._stopped_is_recorded(
-            lookup(), context, "check_stock", {"sku": "A1"}, 0.0
+        stopped_is_recorded(
+            lookup(),
+            tool_bridge._record_stopped(context, "check_stock", {"sku": "A1"}, 0.0),
         )
     )
     await started.wait()
@@ -256,7 +258,10 @@ async def test_an_eval_records_no_stopped_call(monkeypatch) -> None:
         raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        await tool_bridge._stopped_is_recorded(
-            lookup(), SimpleNamespace(records=False), "check_stock", {}, 0.0
+        await stopped_is_recorded(
+            lookup(),
+            tool_bridge._record_stopped(
+                SimpleNamespace(records=False), "check_stock", {}, 0.0
+            ),
         )
     assert logged == []
