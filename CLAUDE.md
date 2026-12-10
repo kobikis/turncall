@@ -2906,12 +2906,12 @@ Key files: `events/emit.py` (the exit point), `events/webhook_delivery.py` (enve
 
 ### Issue tracker
 
-GitHub Issues in `kobikis/turncall`, via the `gh` CLI.
+GitHub Issues in `kobikis/turncall`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
 The five canonical roles under their default names: `needs-triage`, `needs-info`,
-`ready-for-agent`, `ready-for-human`, `wontfix`.
+`ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
 
 ### Committing
 
@@ -2922,4 +2922,10 @@ without a `Signed-off-by:` trailer, and `Co-Authored-By:` does not satisfy it.
 ### Domain docs
 
 Single-context: `CONTEXT.md` and `adr/` at the repo root — not `docs/adr/`, which
-is where the sibling builder repo puts its ADRs.
+is where the sibling builder repo puts its ADRs. See `docs/agents/domain.md`.
+
+### Agent map and Run Recipe
+
+- `docs/agents/agent-map.md`: what the repo is, where things live, commands, what not to touch.
+- `docs/agents/run-recipe.md`: how to boot, seed, health-check and test the app (Postgres + Redis).
+
