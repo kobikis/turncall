@@ -44,6 +44,7 @@ from pipecat.tests.utils import run_test
 
 import turncall.orchestrator
 from tests.conftest import creds
+from tests.native_deps import skip_without_daily
 from turncall.domain.models import AgentConfig
 from turncall.domain.providers import S2S_PROVIDERS
 from turncall.orchestrator.pipeline_factory import CallContext, create_pipeline
@@ -284,6 +285,7 @@ def _s2s_stages(provider: str, avatar: str) -> list[FrameProcessor]:
 def avatar_sessions(monkeypatch, heygen_session) -> None:
     """Each Avatar's provider grants its session; nothing is reached. Tavus
     joins a Daily room through pipecat's transport client, faked here."""
+    skip_without_daily()
     from pipecat.transports.tavus.transport import TavusTransportClient
 
     for name in ("setup", "join", "start_send_task", "cleanup"):
@@ -369,6 +371,7 @@ def _cascade_every_stage_on() -> list[Any]:
     ).processors
 
 
+@pytest.mark.needs_daily
 @pytest.mark.asyncio
 async def test_every_turncall_processor_is_built_somewhere() -> None:
     """A processor neither the S2S builds above nor a cascade build with every

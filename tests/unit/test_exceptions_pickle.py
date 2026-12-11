@@ -53,6 +53,7 @@ def _turncall_exceptions() -> list[type[BaseException]]:
     return [found[name] for name in sorted(found)]
 
 
+@pytest.mark.needs_daily
 def test_every_exception_with_an_init_of_its_own_is_picklable() -> None:
     exceptions = _turncall_exceptions()
     assert ApiError in exceptions  # the walk found them
