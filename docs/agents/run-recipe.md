@@ -68,14 +68,16 @@ uv pip install --no-deps /opt/wheels/en_core_web_sm-3.8.0-py3-none-any.whl
 export PATH="$PWD/.venv/bin:$PATH"
 export PGDATA="$(mktemp -d)/pg"
 initdb -U turncall --auth=trust -E UTF8 --locale=C.UTF-8 -D "$PGDATA" >/dev/null
-# Its own port: a Postgres left running from Boot (or an agent's test run) holds 5432.
-pg_ctl -D "$PGDATA" -o "-k /tmp -p 5433" -l "$PGDATA.log" -w start
-createdb -h /tmp -p 5433 -U turncall turncall
-psql -h /tmp -p 5433 -U turncall turncall -c 'CREATE EXTENSION IF NOT EXISTS vector'
+# A free port of its own: a Postgres left running from Boot or from an agent's own run of
+# these steps holds 5432 or the port that run used.
+PGPORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+pg_ctl -D "$PGDATA" -o "-k /tmp -p $PGPORT" -l "$PGDATA.log" -w start
+createdb -h /tmp -p "$PGPORT" -U turncall turncall
+psql -h /tmp -p "$PGPORT" -U turncall turncall -c 'CREATE EXTENSION IF NOT EXISTS vector'
 # Redis stays on 6379 (some tests name it); if one is already running this one exits and the
 # tests share it, each worker in a database of its own.
 redis-server --daemonize yes --save "" >/dev/null
-export DATABASE_URL=postgresql+asyncpg://turncall@localhost:5433/turncall
+export DATABASE_URL="postgresql+asyncpg://turncall@localhost:$PGPORT/turncall"
 export REDIS_URL=redis://localhost:6379/0
 alembic upgrade head
 # Four workers, not one per CPU: under full load the integration tests' real-time
