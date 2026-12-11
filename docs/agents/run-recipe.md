@@ -60,6 +60,9 @@ None. Create a project and first API key with the platform key:
 
 ```sh
 set -e
+# An agent may leave its own test run going in the background when it stops; the two runs
+# would share the CPUs and push this one past its time limit. Stop it first.
+pkill -f "[.]venv/bin/pytest" || true
 uv sync --frozen --extra dev --no-build --no-install-package en-core-web-sm --no-install-package coremltools --no-install-package docopt
 uv pip install --no-deps /opt/wheels/en_core_web_sm-3.8.0-py3-none-any.whl
 export PATH="$PWD/.venv/bin:$PATH"
