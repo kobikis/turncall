@@ -76,8 +76,10 @@ export DATABASE_URL=postgresql+asyncpg://turncall@localhost:5433/turncall
 export REDIS_URL=redis://localhost:6379/0
 alembic upgrade head
 # Four workers, not one per CPU: under full load the integration tests' real-time
-# waits (calls, campaign pacing) time out in the sandbox.
-COVERAGE_CORE=sysmon pytest -n 4 --dist worksteal
+# waits (calls, campaign pacing) time out in the sandbox. A few (the wait-reassurance
+# tests) still miss their waits now and then in the full parallel run and pass alone,
+# so the tests that failed get one serial re-run; a test that fails twice fails the step.
+COVERAGE_CORE=sysmon pytest -n 4 --dist worksteal || pytest --last-failed --last-failed-no-failures none -q
 ```
 
 Time limit: 15 minutes
