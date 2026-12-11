@@ -7,10 +7,11 @@ It needs PostgreSQL (with the `vector` extension) and Redis, which the sandbox i
 ## Boot
 
 ```sh
-uv sync --locked --extra dev --no-build
+uv sync --frozen --extra dev --no-build --no-install-package en-core-web-sm --no-install-package coremltools --no-install-package docopt
+uv pip install --no-deps /opt/wheels/en_core_web_sm-3.8.0-py3-none-any.whl
 export PATH="$PWD/.venv/bin:$PATH"
 export PGDATA=/tmp/pgdata
-initdb -U turncall --auth=trust -D "$PGDATA" >/dev/null
+initdb -U turncall --auth=trust -E UTF8 --locale=C.UTF-8 -D "$PGDATA" >/dev/null
 pg_ctl -D "$PGDATA" -o "-k /tmp" -l /tmp/pg.log -w start
 createdb -h /tmp -U turncall turncall
 psql -h /tmp -U turncall turncall -c 'CREATE EXTENSION IF NOT EXISTS vector'
@@ -21,9 +22,21 @@ alembic upgrade head
 python -m turncall            # listens on :8090
 ```
 
-`--no-build` keeps uv to wheels only, as the sandbox's supply-chain rule asks. The local project is
-still built (hatchling) because it is installed editable; if a locked dependency has no wheel the sync
-fails and that package needs `--no-build-package`-style handling with a note here.
+How it installs, in the factory's sandbox (Linux, arm64 on an Apple Silicon Mac):
+
+- `--no-build` keeps uv to wheels only, as the sandbox's supply-chain rule asks. The local project is
+  still built (hatchling) because it is installed editable.
+- `--frozen`, not `--locked`: the spaCy model `en_core_web_sm` is a direct GitHub-release URL, and the
+  sandbox reaches github.com only through the factory's git route, so uv can't fetch it to check the
+  lock. It is skipped here and installed from the wheel `.sandcastle/Dockerfile` downloads at build
+  time (checked against uv.lock's hash). CI still runs `uv sync --locked`, which catches a stale lock.
+- `coremltools` is skipped: it is only for CoreML smart-turn on macOS, and has no Linux arm64 wheel.
+- `docopt` is skipped: it ships no wheel at all, and only `num2words`'s command-line script uses it.
+- `initdb -E UTF8 --locale=C.UTF-8`: the sandbox has no locale, and initdb would otherwise make a
+  SQL_ASCII cluster that refuses non-ASCII text.
+- Tests that need pipecat's Daily transport (`needs_daily`) skip on Linux arm64, where `daily`'s
+  native library can't load on Debian bookworm; CI runs them (see `tests/native_deps.py`).
+- If you bump `en_core_web_sm`, change its URL and hash in `.sandcastle/Dockerfile` and here.
 
 ## Seed
 
@@ -47,10 +60,11 @@ None. Create a project and first API key with the platform key:
 
 ```sh
 set -e
-uv sync --locked --extra dev --no-build
+uv sync --frozen --extra dev --no-build --no-install-package en-core-web-sm --no-install-package coremltools --no-install-package docopt
+uv pip install --no-deps /opt/wheels/en_core_web_sm-3.8.0-py3-none-any.whl
 export PATH="$PWD/.venv/bin:$PATH"
 export PGDATA="$(mktemp -d)/pg"
-initdb -U turncall --auth=trust -D "$PGDATA" >/dev/null
+initdb -U turncall --auth=trust -E UTF8 --locale=C.UTF-8 -D "$PGDATA" >/dev/null
 pg_ctl -D "$PGDATA" -o "-k /tmp" -l /tmp/pg.log -w start
 createdb -h /tmp -U turncall turncall
 psql -h /tmp -U turncall turncall -c 'CREATE EXTENSION IF NOT EXISTS vector'
@@ -58,7 +72,9 @@ redis-server --daemonize yes --save "" >/dev/null
 export DATABASE_URL=postgresql+asyncpg://turncall@localhost:5432/turncall
 export REDIS_URL=redis://localhost:6379/0
 alembic upgrade head
-COVERAGE_CORE=sysmon pytest -n auto --dist worksteal
+# Four workers, not one per CPU: under full load the integration tests' real-time
+# waits (calls, campaign pacing) time out in the sandbox.
+COVERAGE_CORE=sysmon pytest -n 4 --dist worksteal
 ```
 
 Time limit: 15 minutes

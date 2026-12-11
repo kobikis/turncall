@@ -200,6 +200,9 @@ markers = [
     # Real providers, real sockets, real money. Skipped without credentials so
     # CI stays hermetic; run them by hand when a dependency moves underneath us.
     "live: hits a third-party service (needs credentials)",
+    # Skipped where `daily`'s native library can't load (Linux arm64 on
+    # Debian bookworm, the software factory's sandbox); see tests/native_deps.py.
+    "needs_daily: needs pipecat's Daily transport (Tavus, the Avatar stages)",
 ]
 
 [tool.ruff]

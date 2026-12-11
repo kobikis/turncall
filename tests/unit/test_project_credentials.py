@@ -300,6 +300,7 @@ class TestCredentialsReachTheServices:
             ),
         ],
     )
+    @pytest.mark.needs_daily
     def test_avatar(self, monkeypatch, provider, module, cls, extra) -> None:
         mock = _ctor(monkeypatch, module, cls)
         avatar = AvatarConfig(enabled=True, provider=provider, **extra)
