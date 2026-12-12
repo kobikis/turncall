@@ -63,6 +63,18 @@ make load-test        # concurrent calls per pod on stub providers (#200; docs/g
 turncall-demo         # the website demo: agents from a file over WebRTC, no DB/Redis (docs/guides/website-demo.mdx)
 ```
 
+**In the software factory's sandbox** (you're in it if `/home/agent/venv` exists), every
+dependency is already installed in `/home/agent/venv`, the Run Recipe's Warm step. Use that venv:
+don't `uv sync` into `.venv`, because that tries to fetch the spaCy model from GitHub, which the
+sandbox can't reach. Set it up once per sandbox (seconds: it installs only turncall itself):
+
+```bash
+export UV_PROJECT_ENVIRONMENT=/home/agent/venv PATH="/home/agent/venv/bin:$PATH"
+uv sync --frozen --extra dev --no-build --no-install-package en-core-web-sm --no-install-package coremltools --no-install-package docopt
+uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-deps /opt/wheels/en_core_web_sm-3.8.0-py3-none-any.whl
+pytest tests/unit -q             # integration tests also need Postgres + Redis: docs/agents/run-recipe.md, ## Test
+```
+
 ## Environment Variables
 
 | Variable | Required | Description |
