@@ -360,6 +360,24 @@ class TestTheTextRoute:
         assert body["model"] == HOUSE_MODEL
         assert "mip_opt_out" not in body
 
+    @pytest.mark.asyncio
+    async def test_a_named_think_fast_sends_no_opt_out_on_text(
+        self, fake_think, monkeypatch
+    ) -> None:
+        client, sent, replies = fake_think
+        monkeypatch.setattr(
+            "turncall.services.llm_text.get_http_client", lambda: client
+        )
+        replies.append(_reply({"role": "assistant", "content": "Hi"}))
+
+        await complete_text(
+            LLMConfig(provider="deepgram", model=HOUSE_MODEL),
+            [{"role": "user", "content": "hello"}],
+            credentials=Credentials(platform={"deepgram": "k"}),
+        )
+
+        assert "mip_opt_out" not in json.loads(sent[0].content)
+
     def test_the_text_route_imports_no_pipecat(self) -> None:
         import ast
         import inspect
