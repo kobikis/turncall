@@ -136,3 +136,51 @@ async def test_an_agent_on_assemblyai_hears_the_caller(
     )
 
     assert result.passed, ([str(f) for f in result.failures], errors)
+
+
+async def _session_as_built(key: str, **stt) -> tuple[str, list[dict]]:
+    """Open the exact URL TurnCall's builder gives pipecat, send 0.5 s of
+    silence and a ForceEndpoint, and return the URL's mode and what came back."""
+    from urllib.parse import parse_qs, urlparse
+
+    from tests.conftest import creds
+
+    from turncall.domain.models import AgentConfig, STTConfig
+    from turncall.orchestrator.pipeline_factory import _create_stt_service
+
+    config = AgentConfig(stt=STTConfig(provider="assemblyai", **stt))
+    service = _create_stt_service(config, creds(assemblyai=key), sample_rate=16000)
+    url = service._build_ws_url()
+    mode = parse_qs(urlparse(url).query).get("mode", ["(none)"])[0]
+    seen: list[dict] = []
+    async with websockets.connect(
+        url, additional_headers={"Authorization": key}, open_timeout=15
+    ) as ws:
+        seen.append(json.loads(await asyncio.wait_for(ws.recv(), 15)))
+        await ws.send(b"\x00" * 16000)  # 0.5 s of 16 kHz PCM16 silence
+        await ws.send(json.dumps({"type": "ForceEndpoint"}))
+        try:
+            seen.append(json.loads(await asyncio.wait_for(ws.recv(), 10)))
+        except TimeoutError:
+            pass
+        await ws.send(json.dumps({"type": "Terminate"}))
+    return mode, seen
+
+
+async def test_the_3_7_model_runs_in_manual_mode(assemblyai_key: str) -> None:
+    """Manual mode is accepted, and a ForceEndpoint is what ends the turn: one
+    final for it, empty because nothing was said."""
+    mode, seen = await _session_as_built(
+        assemblyai_key, model="assemblyai-stt-3-7-realtime-agent"
+    )
+    assert mode == "manual"
+    assert seen[0]["type"] == "Begin"
+    turns = [m for m in seen if m["type"] == "Turn"]
+    assert turns and turns[0]["end_of_turn"] is True, seen
+
+
+@pytest.mark.parametrize("language", ["en", "es"])
+async def test_the_defaults_keep_todays_mode(assemblyai_key: str, language) -> None:
+    mode, seen = await _session_as_built(assemblyai_key, language=language)
+    assert mode == "(none)"
+    assert seen[0]["type"] == "Begin"
