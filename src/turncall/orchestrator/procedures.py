@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Coroutine, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -306,30 +306,21 @@ def procedure_window_stage(call_context: CallContext) -> list[FrameProcessor]:
     return [ProcedureWindowProcessor(call_context.procedures)]
 
 
-@dataclass
-class _Response:
-    """One response's calls, while any is unsettled."""
-
-    pending: set[str]
-    only_moves: bool
-
-
 class MoveAfterSpeech(FrameProcessor):
     """Right after the LLM: a move reported beside speech asks for no
     inference of its own (#445).
 
     The caller has been answered, so a second inference after the result
-    would only add a pause, or a second reply. For a response that reported a
-    move, this decides each result's `run_llm`: False until the response's
-    last call settles, then True — or False when the response spoke and held
-    only moves. So a move with no speech is answered, and a move beside
-    another tool (a step's lookup) is answered once, with both results in.
-    pipecat's own rule (run after the group's last call) misses that: a move
-    settling before the lookup's in-progress frame reaches the aggregator ran
-    the LLM once for each. A result whose tool chose `run_llm` itself
-    (`load_skill`) keeps it, and a response with no move is pipecat's. A
-    call cancelled by a barge-in is waited on no more, so it never holds a
-    sibling's result at `run_llm=False`.
+    would only add a pause, or a second reply. A response that spoke and held
+    only moves gets `run_llm=False` on each of its results. Everything else is
+    pipecat's: since 1.18 the LLM service gives the calls of one response a
+    `group_id` and the assistant aggregator runs the LLM once, when the last
+    of them settles — a move alone is answered, and a move beside another tool
+    (a step's lookup) is answered once, with both results in, even when the
+    move settles before the lookup's in-progress frame arrives (#570,
+    `test_pipecat_parallel_tool_grouping.py`). A result whose tool chose
+    `run_llm` itself (`load_skill`) keeps it. A call cancelled by a barge-in
+    is forgotten, and an `InterruptionFrame` forgets every unsettled call.
 
     Decided here, not in the tool: the handler runs before this processor has
     seen the response's text. Everything it reads arrives in order — the
@@ -342,7 +333,7 @@ class MoveAfterSpeech(FrameProcessor):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._spoke = False
-        self._responses: dict[str, _Response] = {}  # by each of its call ids
+        self._only_moves: set[str] = set()  # call ids of a response of moves alone
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -352,8 +343,8 @@ class MoveAfterSpeech(FrameProcessor):
 
     @property
     def unsettled(self) -> int:
-        """Calls of a response with a move still waiting to settle."""
-        return len(self._responses)
+        """Calls of a response of moves alone still waiting to settle."""
+        return len(self._only_moves)
 
     def _observe(self, frame: Frame) -> None:
         if isinstance(frame, LLMFullResponseStartFrame):
@@ -367,41 +358,25 @@ class MoveAfterSpeech(FrameProcessor):
         elif isinstance(frame, FunctionCallResultFrame):
             self._settle(frame)
         elif isinstance(frame, FunctionCallCancelFrame):
-            self._forget(frame.tool_call_id)
+            self._only_moves.discard(frame.tool_call_id)
         elif isinstance(frame, InterruptionFrame):
             # pipecat cancels the sync calls (each a FunctionCallCancelFrame)
             # and lets an async one finish: its result is then pipecat's.
-            self._responses.clear()
+            self._only_moves.clear()
 
     def _start(self, frame: FunctionCallsStartedFrame) -> None:
-        names = {c.function_name for c in frame.function_calls}
-        if MOVE_TO_STEP not in names:
-            return
-        response = _Response(
-            pending={c.tool_call_id for c in frame.function_calls},
-            only_moves=names == {MOVE_TO_STEP},
-        )
-        self._responses.update(dict.fromkeys(response.pending, response))
+        if {c.function_name for c in frame.function_calls} == {MOVE_TO_STEP}:
+            self._only_moves.update(c.tool_call_id for c in frame.function_calls)
 
     def _settle(self, frame: FunctionCallResultFrame) -> None:
         """Decide the result's `run_llm` on the frame itself: rebuilding it
         would give observers a new frame (a new id, no metadata)."""
         properties = frame.properties or FunctionCallResultProperties()
-        response = self._responses.get(frame.tool_call_id)
-        if response is None or not properties.is_final:
+        if frame.tool_call_id not in self._only_moves or not properties.is_final:
             return
-        self._forget(frame.tool_call_id)
-        if properties.run_llm is not None:
-            return  # the tool's own choice
-        last = not response.pending
-        run_llm = last and not (response.only_moves and self._spoke)
-        frame.properties = replace(properties, run_llm=run_llm)
-
-    def _forget(self, tool_call_id: str) -> None:
-        """A call settled or cancelled: its response waits on it no more."""
-        response = self._responses.pop(tool_call_id, None)
-        if response is not None:
-            response.pending.discard(tool_call_id)
+        self._only_moves.discard(frame.tool_call_id)
+        if properties.run_llm is None and self._spoke:
+            frame.properties = replace(properties, run_llm=False)
 
 
 def move_after_speech_stage() -> list[FrameProcessor]:

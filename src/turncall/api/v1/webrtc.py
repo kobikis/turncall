@@ -35,7 +35,6 @@ from turncall.orchestrator.transport_factory import (
     create_whatsapp_transport,
     ice_servers,
 )
-from turncall.orchestrator.webrtc_offer import bundled
 from turncall.services.call_agents import call_init_agent, stored_agent
 from turncall.services.call_opening import (
     CallParties,
@@ -117,7 +116,7 @@ async def webrtc_connect(
 
     try:
         webrtc_request = SmallWebRTCRequest.from_dict(
-            bundled({k: v for k, v in body.items() if k in _SIGNALING_KEYS})
+            {k: v for k, v in body.items() if k in _SIGNALING_KEYS}
         )
     except Exception as exc:
         raise ApiError(
