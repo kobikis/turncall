@@ -20,11 +20,25 @@ pytestmark = pytest.mark.unit
 
 # pipecat 1.14's `tts_service.py` subclasses its own deprecated
 # `AudioContextTTSService` at import: nothing TurnCall calls.
-PIPECATS_OWN = ("`AudioContextTTSService`",)
+#
+# `OpenAITTSService` is deprecated since pipecat 1.18 (OpenAI shuts the Speech
+# API down on 2027-01-06) and TurnCall still builds it for `tts.provider:
+# "openai"`. ADR-0037: moving it to `OpenAIRealtimeTTSService` is #555's work,
+# and #555 deletes it from this list.
+PIPECATS_OWN = ("`AudioContextTTSService`", "`OpenAITTSService`")
 
 _SCRIPT = textwrap.dedent(
     """
     import warnings
+    from loguru import logger
+    # 1.18 warns (a loguru warning, not a Python one) of a setting passed
+    # straight to a service's constructor, which it then ignores.
+    logger.remove()
+    logger.add(
+        lambda m: print("MISPLACED:", m.record["message"]),
+        level="WARNING",
+        filter=lambda r: "passed to the constructor" in r["message"],
+    )
     warnings.simplefilter("always")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -32,9 +46,27 @@ _SCRIPT = textwrap.dedent(
         from turncall.domain.models import AgentConfig, TTSConfig
         from turncall.orchestrator import pipeline_factory
 
-        for provider in ("deepgram", "elevenlabs", "openai", "cartesia", "xai"):
-            config = AgentConfig(tts=TTSConfig(provider=provider))
-            pipeline_factory._create_tts_service(config, creds("x"))
+        import asyncio
+
+        keys = creds(
+            "x", anthropic="x", openrouter="x", google="x", deepgram="x",
+            elevenlabs="x", cartesia="x", assemblyai="x", xai="x",
+        )
+
+        async def build_services():
+            for provider in ("deepgram", "elevenlabs", "openai", "cartesia", "xai"):
+                config = AgentConfig(tts=TTSConfig(provider=provider))
+                pipeline_factory._create_tts_service(config, keys)
+            for stt in ("deepgram", "openai", "elevenlabs", "cartesia", "assemblyai", "xai"):
+                pipeline_factory._create_stt_service(
+                    AgentConfig.model_validate({"stt": {"provider": stt}}), keys
+                )
+            for llm in ("openai", "anthropic", "google", "xai"):
+                pipeline_factory._create_llm_service(
+                    AgentConfig.model_validate({"llm": {"provider": llm}}), keys
+                )
+
+        asyncio.run(build_services())
         tool = {
             "name": "lookup",
             "description": "Look a customer up.",
@@ -69,3 +101,9 @@ def test_building_a_cascade_call_warns_of_no_pipecat_deprecation() -> None:
         if line.startswith("DEPRECATED:") and not any(n in line for n in PIPECATS_OWN)
     ]
     assert ours == [], done.stdout
+    # A setting handed to a constructor is ignored, so the voice would not be
+    # the one the agent names: it goes on `settings=`.
+    misplaced = [
+        line for line in done.stdout.splitlines() if line.startswith("MISPLACED:")
+    ]
+    assert misplaced == [], done.stdout
