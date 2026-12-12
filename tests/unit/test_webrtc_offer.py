@@ -52,6 +52,12 @@ async def _ports_pipecat_checks(sdp: str) -> set[int]:
         await connection.pc.close()
 
 
+# Red on pipecat 1.18 (ADR-0037): the canary says `webrtc_offer.py` is no
+# longer needed. Deleting it is #557's work, which proves it first; the mark is
+# strict so that ticket cannot leave it behind (an XPASS fails the run).
+@pytest.mark.xfail(
+    strict=True, reason="pipecat 1.18 reads the first m-line: retire the module (#557)"
+)
 @pytest.mark.asyncio
 async def test_pipecat_still_needs_it() -> None:
     """Fails once pipecat (or aiortc) reads a bundled offer's first m-line."""
