@@ -16,8 +16,6 @@ from typing import Protocol
 PROVIDER = "deepgram"
 # Sent on every Deepgram LLM request, whatever the model (owner, 2026-12-12).
 MIP_OPT_OUT = True
-
-
 class LLMSettings(Protocol):
     """What the rule reads: the API's LLM schema and the domain's LLMConfig."""
 
