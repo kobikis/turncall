@@ -1736,6 +1736,18 @@ PUT refreshes this process's entry, other replicas see it within the TTL.
   runtime downloads are off: a missing model raises instead of
   pip-installing, and `TLDEXTRACT_PUBLIC_SUFFIX_LIST_URLS=""` keeps the email
   recognizer offline. Fails closed: never raw because redaction broke.
+- **Deepgram's usage records** (#572, ADR-0024). A call whose project has
+  redaction on builds its Deepgram STT with `redact_usage` — Nova, Flux
+  (owning the turn or `flux_turns: "smart_turn"`) and every Deepgram
+  `stt.failover` member — so Deepgram stores keyterms and the like as
+  `[REDACTED]` in its own usage records. Off, the request is unchanged; it
+  beats a `redact_usage` in `stt.extra`. `pipeline_builder.redacts_usage`
+  reads the policy through `policy_for_project`, the same per-process cache
+  (`POLICY_TTL_SECONDS`) as the rest of the call, so turning redaction on
+  reaches the next call and the build never loads the detector (no database,
+  as in the demo: off). Needs `deepgram-sdk>=7.19.0`. Tests:
+  `tests/unit/test_deepgram_redact_usage.py`,
+  `tests/live/test_live_deepgram_redact_usage.py`.
 - **#314** extends it past call events. `redaction.redact_json` (user JSON:
   every string whatever its key, and integers of `NUMBER_DIGITS`+ digits as
   their digits) stores `tool_invocations.input_json` / `output_json`

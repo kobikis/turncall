@@ -251,8 +251,17 @@ def _stt_model(provider: str, configured: str, language: str | None = "en") -> s
     return _STT_DEFAULTS.get(provider, configured)
 
 
+def _redact_usage_kwargs(redact_usage: bool) -> dict[str, Any]:
+    """Deepgram's `redact_usage` setting, only when the project redacts (#572)."""
+    return {"redact_usage": True} if redact_usage else {}
+
+
 def _create_stt_service(
-    config: AgentConfig, credentials: Credentials, *, sample_rate: int = 8000
+    config: AgentConfig,
+    credentials: Credentials,
+    *,
+    sample_rate: int = 8000,
+    redact_usage: bool = False,
 ) -> Any:
     """Create STT service: deepgram, openai, elevenlabs, cartesia, assemblyai, xai.
 
@@ -266,6 +275,11 @@ def _create_stt_service(
     provider wants is filtered back out of the overflow, so a leftover
     `extra: {"keyterm": [...]}` cannot quietly override the managed field or
     reach a provider that would 400 on it.
+
+    `redact_usage` (#572) is the call's project having redaction on: Deepgram,
+    Nova and Flux alike, is then asked to store keyterms and the like as
+    `[REDACTED]` in its usage records. It beats the same key in `stt.extra`;
+    off, the request is exactly what it was.
     """
     provider = config.stt.provider
     model = _stt_model(provider, config.stt.model, config.stt.language)
@@ -278,6 +292,7 @@ def _create_stt_service(
                 **_overflow(config.stt.extra, "model", *keyterm_kwargs),
                 "model": model,
                 **keyterm_kwargs,
+                **_redact_usage_kwargs(redact_usage),
             },
             sample_rate=sample_rate,
             interruptions=config.interruption_enabled,
@@ -298,6 +313,7 @@ def _create_stt_service(
                 punctuate=True,
                 smart_format=True,
                 **keyterm_kwargs,
+                **_redact_usage_kwargs(redact_usage),
                 extra=_overflow(
                     config.stt.extra,
                     "model",
@@ -306,6 +322,7 @@ def _create_stt_service(
                     "punctuate",
                     "smart_format",
                     *keyterm_kwargs,
+                    *_redact_usage_kwargs(redact_usage),
                 ),
             ),
         )
@@ -443,13 +460,19 @@ def _create_assemblyai_stt(
 
 
 def _create_stt_stage(
-    config: AgentConfig, credentials: Credentials, *, sample_rate: int
+    config: AgentConfig,
+    credentials: Credentials,
+    *,
+    sample_rate: int,
+    redact_usage: bool = False,
 ) -> Any:
     """The call's STT: the service itself, or it and its backups (#223). Each
     entry is built as `stt` would be, so its model resolves on its own terms.
     A group disagreeing on who ends the turn never gets here: agent acceptance
     refuses it (`deepgram_flux.mixes_flux`, #481, #503)."""
-    stt = _create_stt_service(config, credentials, sample_rate=sample_rate)
+    stt = _create_stt_service(
+        config, credentials, sample_rate=sample_rate, redact_usage=redact_usage
+    )
     if not config.stt.failover:
         return stt
     from turncall.orchestrator.failover import FailoverSTT
@@ -457,7 +480,9 @@ def _create_stt_stage(
     members = [(_stt_label(config.stt), stt)]
     for entry in config.stt.failover:
         backup = config.model_copy(update={"stt": entry})
-        service = _create_stt_service(backup, credentials, sample_rate=sample_rate)
+        service = _create_stt_service(
+            backup, credentials, sample_rate=sample_rate, redact_usage=redact_usage
+        )
         members.append((_stt_label(entry), service))
     return FailoverSTT(members)
 
@@ -1622,8 +1647,12 @@ def create_pipeline(
     knowledge_preamble: str = "",
     mcp_tools: list[Any] | None = None,
     avatar_enabled: bool = False,
+    redact_usage: bool = False,
 ) -> Pipeline:
     """Build a Pipecat pipeline from an AgentConfig.
+
+    redact_usage is the build's reading of the project's redaction (#572):
+    on, Deepgram STT is asked not to keep keyterms in its usage records.
 
     avatar_enabled is the build's decision (`avatar_gate`): a browser call
     whose Agent's Avatar has its id, cascade or speech-to-speech.
@@ -1645,7 +1674,12 @@ def create_pipeline(
 
     # --- Cascade pipeline (STT → LLM → TTS) ---
     # Create AI services
-    stt = _create_stt_stage(config, credentials, sample_rate=audio_sample_rate)
+    stt = _create_stt_stage(
+        config,
+        credentials,
+        sample_rate=audio_sample_rate,
+        redact_usage=redact_usage,
+    )
 
     # BYOM providers describe their tools in the prompt rather than advertising
     # them through the API: many local models (Gemma and friends) only do

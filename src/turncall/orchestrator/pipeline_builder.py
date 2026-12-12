@@ -55,6 +55,20 @@ async def load_call_credentials(
         return await for_project(session, project_id, settings)
 
 
+async def redacts_usage(session_factory: Any, project_id: Any) -> bool:
+    """Whether the call's project has redaction on, for the STT's `redact_usage`
+    (#572). Read as the rest of the call reads it: `policy_for_project`, through
+    its per-process cache (`POLICY_TTL_SECONDS`), so turning redaction on
+    reaches the next call within the TTL and the build never loads the
+    detector. No database (the demo) has no project, so nothing to redact."""
+    if session_factory is None:
+        return False
+    from turncall.services import redaction
+
+    policy = await redaction.policy_for_project(project_id, sessions=session_factory)
+    return policy is not None
+
+
 async def build_call_pipeline(
     *,
     agent: AcceptedAgent,
@@ -201,6 +215,8 @@ async def _assemble(
         session_factory, call_context.project_id, settings
     )
 
+    redact_usage = await redacts_usage(session_factory, call_context.project_id)
+
     _log_skipped_procedures(config)
     # Before the skills: a skill load rebuilds the tools from the config
     # they start from, which must keep move_to_step.
@@ -240,6 +256,7 @@ async def _assemble(
         knowledge_preamble=knowledge_preamble,
         mcp_tools=mcp_tools or None,
         avatar_enabled=avatar_enabled,
+        redact_usage=redact_usage,
     )
 
     # Register static + MCP tools on the LLM service — on every member of a

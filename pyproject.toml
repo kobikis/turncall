@@ -78,6 +78,10 @@ dependencies = [
     # rewrites internals TurnCall reaches into — 1.13 broke S2S delegation
     # (#367) and ended a call cancelled mid-setup without a recording status.
     "pipecat-ai[openai,deepgram,elevenlabs,silero,webrtc,webrtc-video,local-smart-turn,google,anthropic,cartesia,assemblyai,heygen,tavus,aws-nova-sonic,tracing,mcp]>=1.18.0,<1.19.0",
+    # pipecat's Deepgram STT sends `redact_usage` (#572) through the SDK's
+    # listen connection, which takes it from 7.19.0; pipecat's extra alone
+    # leaves the floor lower.
+    "deepgram-sdk>=7.19.0",
     # Arrives through pipecat's local-smart-turn (same range). Declared
     # here only so [tool.uv.sources] below can take it from PyTorch's CPU
     # index: PyPI's Linux torch pulls ~2.5GB of CUDA libraries nothing here
