@@ -57,7 +57,8 @@ async def test_the_read_never_warns_of_the_program_on_think_fast(monkeypatch) ->
 
     assert moved.status_code == 200, moved.text
     assert not [
-        w for w in read["warnings"] + after["warnings"]
+        w
+        for w in read["warnings"] + after["warnings"]
         if w["code"] == "model_improvement_program"
     ]
 

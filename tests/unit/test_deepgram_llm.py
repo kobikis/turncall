@@ -153,7 +153,7 @@ class TestTheTrainingOptOut:
         stream.close.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_warm_up_on_think_fast_sends_no_opt_out(self) -> None:
+    async def test_warm_up_on_think_fast_sends_the_opt_out(self) -> None:
         from turncall.orchestrator.llm_warm_up import warm_up
 
         service = _voice({}, deepgram="k")
@@ -164,10 +164,8 @@ class TestTheTrainingOptOut:
 
         await warm_up(service)
 
-        assert (
-            "extra_body"
-            not in service._client.chat.completions.create.await_args.kwargs
-        )
+        sent = service._client.chat.completions.create.await_args.kwargs
+        assert sent["extra_body"] == {"mip_opt_out": True}
 
 
 @pytest.mark.unit
@@ -306,7 +304,7 @@ class TestTheTextRoute:
         assert json.loads(sent[1].content)["messages"][-1]["role"] == "tool"
 
     @pytest.mark.asyncio
-    async def test_think_fast_sends_no_opt_out(self, fake_think, monkeypatch) -> None:
+    async def test_think_fast_sends_the_opt_out(self, fake_think, monkeypatch) -> None:
         client, sent, replies = fake_think
         monkeypatch.setattr(
             "turncall.services.llm_text.get_http_client", lambda: client
@@ -321,7 +319,7 @@ class TestTheTextRoute:
 
         body = json.loads(sent[0].content)
         assert body["model"] == HOUSE_MODEL
-        assert "mip_opt_out" not in body
+        assert body["mip_opt_out"] is True
 
     def test_the_text_route_imports_no_pipecat(self) -> None:
         import ast
