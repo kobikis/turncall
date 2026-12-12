@@ -69,7 +69,13 @@ class ReportingRNNoiseFilter(RNNoiseFilter):
         self._failed = False
 
     async def start(self, sample_rate: int) -> None:
-        await super().start(sample_rate)
+        # pipecat's start raises when the engine is missing or cannot start;
+        # a call must never fail for that, so it is reported and swallowed.
+        try:
+            await super().start(sample_rate)
+        except Exception:
+            logger.exception("noise_suppression_start_error")
+            self._rnnoise_ready = False
         if not self._rnnoise_ready:
             self._failed = True
             await self._unavailable.record(
