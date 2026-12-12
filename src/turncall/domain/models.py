@@ -559,7 +559,7 @@ class AgentConfig(DomainModel):
         """Noise suppression can never end a call (#573): an inline agent's
         malformed block, from a call-init webhook, reads as off."""
         try:
-            return handler(value)  # type: ignore[no-any-return]
+            config: NoiseSuppressionConfig = handler(value)
         except ValidationError as exc:
             logger.warning(
                 "noise_suppression_skipped: unusable block, call runs without "
@@ -567,6 +567,7 @@ class AgentConfig(DomainModel):
                 err=str(exc),
             )
             return NoiseSuppressionConfig()
+        return config
 
     # An inline agent's knowledge bases (#260): it has no row to link them
     # to (ADR-0017). Read only for a call with no agent row, resolved against
