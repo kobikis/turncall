@@ -694,6 +694,18 @@ class AmbienceConfigSchema(BaseModel):
         return str(sound)
 
 
+class NoiseSuppressionSchema(BaseModel):
+    """RNNoise on the caller's audio before it is heard (#573). Off by default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        default=False,
+        strict=True,
+        description="Clean background noise out of the caller's audio",
+    )
+
+
 class WaitReassuranceSchema(BaseModel):
     """What the agent may say while the caller waits on its work (#505).
 
@@ -862,6 +874,10 @@ class AgentConfigSchema(BaseModel):
     aws: AWSConfigSchema = Field(default_factory=AWSConfigSchema)
     avatar: AvatarConfigSchema = Field(default_factory=AvatarConfigSchema)
     ambience: AmbienceConfigSchema | None = None
+    noise_suppression: NoiseSuppressionSchema = Field(
+        default_factory=NoiseSuppressionSchema,
+        description="RNNoise on the caller's audio, every voice transport",
+    )
     retention: RetentionSchema = Field(default_factory=RetentionSchema)
     # Inline agents only — an eval `inline` target here; call-init's `agent`
     # reaches the domain model directly. A stored agent's KBs are its links, so

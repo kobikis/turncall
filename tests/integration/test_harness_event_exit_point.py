@@ -51,6 +51,7 @@ STORED_ONLY = {
     "metrics.turn",
     "delegation.completed",
     "avatar.unavailable",
+    "noise_suppression.unavailable",
     "voicemail.detected",
 }
 # What leaves this call, on both sides.

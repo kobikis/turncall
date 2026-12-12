@@ -275,6 +275,14 @@ class AmbienceConfig(DomainModel):
     volume: float = Field(default=0.3, ge=0.0, le=1.0)
 
 
+class NoiseSuppressionConfig(DomainModel):
+    """RNNoise on the caller's audio, before STT, VAD or a realtime model hears
+    it (#573). Off unless an agent asks; the inbound mirror of ambience, and
+    never a reason for a call to fail."""
+
+    enabled: bool = False
+
+
 # What `wait_reassurance.interval_secs` may be, in seconds: the API's bound
 # and an inline agent's, so a call-init answer cannot set what the API refuses.
 WAIT_REASSURANCE_INTERVAL_RANGE = (1.0, 300.0)
@@ -517,6 +525,9 @@ class AgentConfig(DomainModel):
     aws: AWSConfig = Field(default_factory=AWSConfig)
     avatar: AvatarConfig = Field(default_factory=AvatarConfig)
     ambience: AmbienceConfig | None = None
+    noise_suppression: NoiseSuppressionConfig = Field(
+        default_factory=NoiseSuppressionConfig
+    )
     # A stored agent's override of its project's retention (#316). Read by the
     # janitor from the agent's live version, so it covers every version's
     # calls; an inline agent's is ignored (its calls take the project's).
@@ -539,6 +550,23 @@ class AgentConfig(DomainModel):
                 err=str(exc),
             )
             return None
+
+    @field_validator("noise_suppression", mode="wrap")
+    @classmethod
+    def _unusable_noise_suppression_is_off(
+        cls, value: Any, handler: ValidatorFunctionWrapHandler
+    ) -> NoiseSuppressionConfig:
+        """Noise suppression can never end a call (#573): an inline agent's
+        malformed block, from a call-init webhook, reads as off."""
+        try:
+            return handler(value)  # type: ignore[no-any-return]
+        except ValidationError as exc:
+            logger.warning(
+                "noise_suppression_skipped: unusable block, call runs without "
+                "it: {err}",
+                err=str(exc),
+            )
+            return NoiseSuppressionConfig()
 
     # An inline agent's knowledge bases (#260): it has no row to link them
     # to (ADR-0017). Read only for a call with no agent row, resolved against
