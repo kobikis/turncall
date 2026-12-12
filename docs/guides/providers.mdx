@@ -80,6 +80,16 @@ it as English words, with no error to say so. For other languages, name a
 Universal-3 Pro model (`universal-3-6-pro`), which costs about three times as
 much.
 
+By default TurnCall's voice activity detection decides when the caller has
+finished, and AssemblyAI is told to end its transcript there. Name
+`assemblyai-stt-3-7-realtime-agent` as the `model` (or an `stt.failover`
+member's) to run AssemblyAI in **manual turn mode**: AssemblyAI never ends a
+turn on its own, and sends one final transcript for the caller's whole turn
+when TurnCall's VAD and Smart Turn end it. A phone number read out in groups
+then stays one transcript instead of several. This model costs more than the
+Universal-Streaming defaults; see AssemblyAI's price list. An `stt.extra.mode`
+you set yourself still wins.
+
 ### Keyterms
 
 Words a general model mishears — product names, SKUs, surnames — go in
