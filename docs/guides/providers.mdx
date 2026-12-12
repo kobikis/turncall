@@ -180,7 +180,7 @@ Set `"extra": {"profanity_filter": true}` if you want it on.
 </Note>
 
 <Note>
-  **Deepgram** runs Deepgram-hosted models (`think-fast` by default) on the `deepgram` account, the one STT and TTS use, on voice and text, with tools on both (every tool needs a description). Every request opts out of Deepgram's Model Improvement Program, except `think-fast`'s: Deepgram always keeps that model in it, and the agent read warns of it (`model_improvement_program`). `max_tokens` is not sent (`/v1/think` has no output limit) and `base_url` is a `422`.
+  **Deepgram** runs Deepgram-hosted models (`think-fast` by default) on the `deepgram` account, the one STT and TTS use, on voice and text, with tools on both (every tool needs a description). Every request opts out of Deepgram's Model Improvement Program, `think-fast`'s included. `max_tokens` is not sent (`/v1/think` has no output limit) and `base_url` is a `422`.
 
   **xAI (Grok)** runs on the `xai` account, the same one Grok Voice uses, on voice and text, with tools on both. The key needs the chat endpoint: one created for voice only answers `403`, reported as a rejected key. `reasoning_effort` applies to Grok's reasoning models (`grok-4.3` and later); `minimal` is a `422`, and the non-reasoning house model rejects any value, so leave it unset there.
 </Note>

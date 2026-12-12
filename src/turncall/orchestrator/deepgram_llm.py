@@ -8,7 +8,7 @@ from typing import Any
 
 from pipecat.services.deepgram.llm import DeepgramLLMService
 
-from turncall.orchestrator.deepgram_llm_config import mip_opt_out
+from turncall.orchestrator.deepgram_llm_config import MIP_OPT_OUT
 
 
 class WarmableDeepgramLLM(DeepgramLLMService):
@@ -29,8 +29,7 @@ class WarmableDeepgramLLM(DeepgramLLMService):
             ],
             "stream": True,
         }
-        if self._mip_opt_out is not None:
-            request["extra_body"] = {"mip_opt_out": self._mip_opt_out}
+        request["extra_body"] = {"mip_opt_out": self._mip_opt_out}
         return request
 
 
@@ -49,15 +48,14 @@ def create_deepgram_llm(
 
     `max_tokens` is not a setting: `/v1/think` has no output limit and pipecat
     warns on every turn about one that is set. Reasoning effort is sent only
-    when the agent set one. `mip_opt_out` is True on every model but
-    `think-fast`, which Deepgram keeps in the program and refuses it on; it
-    belongs to the service, so a failover member and `warm_up` carry it too.
+    when the agent set one. `mip_opt_out` is True on every model,
+    `think-fast` included; it belongs to the service, so a failover member and `warm_up` carry it too.
     """
     si = {"system_instruction": system_instruction} if system_instruction else {}
     effort = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
     return WarmableDeepgramLLM(
         api_key=api_key or "",
-        mip_opt_out=mip_opt_out(model),
+        mip_opt_out=MIP_OPT_OUT,
         settings=WarmableDeepgramLLM.Settings(
             model=model, **si, temperature=temperature, **effort
         ),

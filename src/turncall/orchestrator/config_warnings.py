@@ -32,7 +32,6 @@ from urllib.parse import urlparse
 from loguru import logger
 
 from turncall.domain.models import AgentConfig
-from turncall.orchestrator import deepgram_llm_config
 
 # Any word/IPA pair is enough to ask a provider whether it has a dialect at all;
 # the answer does not depend on the word. Both are real so a future provider
@@ -66,7 +65,6 @@ def config_warnings(
                 flux_turns_on_s2s_warning(config),
                 unsendable_keyterms_warning(config),
                 *_retiring_model_warnings(config),
-                *deepgram_llm_config.program_warnings(config.llm),
                 *_tts_warnings(config, today=today),
             )
             if warning is not None

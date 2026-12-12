@@ -27,7 +27,7 @@ async def test_base_url_is_a_422(monkeypatch) -> None:
     assert "base_url is not supported for the deepgram provider" in refused.text
 
 
-async def test_the_read_warns_on_think_fast_and_never_stores_it(monkeypatch) -> None:
+async def test_the_read_never_warns_of_the_program_on_think_fast(monkeypatch) -> None:
     async with run_app(
         Script(), set_env=monkeypatch.setenv, set_attr=monkeypatch.setattr
     ) as app:
@@ -55,15 +55,11 @@ async def test_the_read_warns_on_think_fast_and_never_stores_it(monkeypatch) -> 
         )
         after = (await app.api.get(f"/v1/agents/{agent_id}")).json()["data"]
 
-    [warning] = [
-        w for w in read["warnings"] if w["code"] == "model_improvement_program"
-    ]
-    assert warning["field"] == "llm.model"
-    assert "Model Improvement Program" in warning["message"]
     assert moved.status_code == 200, moved.text
-    assert [
-        w for w in after["warnings"] if w["code"] == "model_improvement_program"
-    ] == []
+    assert not [
+        w for w in read["warnings"] + after["warnings"]
+        if w["code"] == "model_improvement_program"
+    ]
 
 
 async def test_providers_lists_the_deepgram_llm(monkeypatch) -> None:
