@@ -11,7 +11,7 @@ TurnCall supports multiple providers for each stage of the voice pipeline. Confi
 | Role | Providers |
 |------|-----------|
 | **STT** | `deepgram` (default, streaming), `openai`, `elevenlabs`, `cartesia` (Ink, streaming), `assemblyai` (Universal-Streaming), `xai` (streaming) |
-| **LLM** | `openai` (default), `anthropic` (Claude), `google` (Gemini), `xai` (Grok), `ollama` (local), `custom_openai` (any OpenAI-compatible), `openrouter` (multi-model + fallback routing, voice only), `bedrock` (AWS-hosted Anthropic / Meta / Mistral / Amazon models) |
+| **LLM** | `openai` (default), `anthropic` (Claude), `google` (Gemini), `xai` (Grok), `deepgram` (Deepgram-hosted, `think-fast`), `ollama` (local), `custom_openai` (any OpenAI-compatible), `openrouter` (multi-model + fallback routing, voice only), `bedrock` (AWS-hosted Anthropic / Meta / Mistral / Amazon models) |
 | **TTS** | `deepgram` (default), `openai`, `elevenlabs`, `cartesia` (Sonic-3.6, streaming, 60+ emotions), `xai` (xAI's voices) |
 | **S2S** | `openai` (Realtime API — optional `base_url` targets an OpenAI-Realtime gateway like Vercel AI Gateway / LiteLLM), `openai_live` (GPT-Live: `gpt-live-1.1` by default, or `gpt-live-1`; full duplex), `google` (Gemini Live), `aws` (Amazon Nova Sonic 2), `xai` (Grok Voice), `elevenlabs` (Eleven Realtime v1 Mini / Max) |
 
@@ -180,6 +180,8 @@ Set `"extra": {"profanity_filter": true}` if you want it on.
 </Note>
 
 <Note>
+  **Deepgram** runs Deepgram-hosted models (`think-fast` by default) on the `deepgram` account, the one STT and TTS use, on voice and text, with tools on both (every tool needs a description). Every request opts out of Deepgram's Model Improvement Program, except `think-fast`'s: Deepgram always keeps that model in it, and the agent read warns of it (`model_improvement_program`). `max_tokens` is not sent (`/v1/think` has no output limit) and `base_url` is a `422`.
+
   **xAI (Grok)** runs on the `xai` account, the same one Grok Voice uses, on voice and text, with tools on both. The key needs the chat endpoint: one created for voice only answers `403`, reported as a rejected key. `reasoning_effort` applies to Grok's reasoning models (`grok-4.3` and later); `minimal` is a `422`, and the non-reasoning house model rejects any value, so leave it unset there.
 </Note>
 
@@ -187,7 +189,7 @@ Set `"extra": {"profanity_filter": true}` if you want it on.
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `provider` | Yes | `openai`, `anthropic`, `google`, `xai`, `ollama`, `custom_openai`, `openrouter`, or `bedrock` |
+| `provider` | Yes | `openai`, `anthropic`, `google`, `xai`, `deepgram`, `ollama`, `custom_openai`, `openrouter`, or `bedrock` |
 | `model` | Depends | Optional on `openai` (`gpt-5.4-mini`), `anthropic` (`claude-sonnet-5`), `google` (`gemini-3.6-flash`) and `xai` (`grok-4.20-non-reasoning`), which have a house model. **Required** on `ollama`, `custom_openai`, `bedrock` and `openrouter` — see below |
 | `base_url` | For `custom_openai` | OpenAI-compatible API base URL. Refused (`422`) on `bedrock`, `google` and `xai`, which call their vendor's own endpoint with the project's key |
 | `api_key` | No | API key for `custom_openai` (masked in responses) |
@@ -234,7 +236,7 @@ Set `"extra": {"profanity_filter": true}` if you want it on.
 | Field | Required | Description |
 |-------|----------|-------------|
 | `provider` | No | `deepgram` (default), `openai`, `elevenlabs`, `cartesia`, `xai` |
-| `model` | No | Provider default when unset: `aura-2-helena-en`, `tts-1`, `eleven_flash_v2_5`, `sonic-3.6`. xAI has no model; on `xai` it is not sent |
+| `model` | No | Provider default when unset: `aura-2-helena-en`, `gpt-realtime-2.1-mini` (OpenAI's Realtime TTS; `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` are read as unset), `eleven_flash_v2_5`, `sonic-3.6`. xAI has no model; on `xai` it is not sent |
 | `voice` | No | Provider default when unset: `aura-2-helena-en`, `alloy`, `Rachel`, `eve` (xAI — `GET https://api.x.ai/v1/tts/voices` lists the rest; custom voice ids work too). Cartesia voice ids are account-specific, so there is no default — set one |
 | `speed` | No | 0.25–4.0 (default 1.0, which sends nothing). Honoured by Deepgram (0.7–1.5), OpenAI, ElevenLabs and xAI. On `xai` it must be 0.7–1.5 (`422` otherwise, since xAI refuses the request; a call-init inline agent outside it fails the call) |
 | `pronunciations` | No | Word → IPA map for words the voice says wrong. One spelling, each provider's own markup generated from it. See [Pronunciations](#pronunciations) |

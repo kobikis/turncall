@@ -147,6 +147,9 @@ async def test_a_demo_call_runs_and_ends_with_no_platform(
                 "front-desk": {
                     **HARNESS_AGENT,
                     "first_message": GREETING,
+                    # #573: noise suppression is on; the demo must run it (or,
+                    # with no engine, pass the audio through) and still end.
+                    "noise_suppression": {"enabled": True},
                     "tools": [
                         {
                             "name": "end_call",

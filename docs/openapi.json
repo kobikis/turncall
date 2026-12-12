@@ -9022,6 +9022,10 @@
               }
             ]
           },
+          "noise_suppression": {
+            "$ref": "#/components/schemas/NoiseSuppressionSchema",
+            "description": "RNNoise on the caller's audio, every voice transport"
+          },
           "retention": {
             "$ref": "#/components/schemas/RetentionSchema"
           },
@@ -11010,6 +11014,20 @@
         ],
         "title": "MCPServerSchema",
         "description": "MCP server connection configuration."
+      },
+      "NoiseSuppressionSchema": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Clean background noise out of the caller's audio",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "NoiseSuppressionSchema",
+        "description": "RNNoise on the caller's audio before it is heard (#573). Off by default."
       },
       "ProcedureMoveSchema": {
         "properties": {

@@ -26,7 +26,6 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 from turncall.config.settings import Settings
-from turncall.orchestrator.webrtc_offer import bundled
 from turncall.services import drain
 from turncall.services.agent_acceptance import AcceptedAgent
 
@@ -109,7 +108,7 @@ def create_demo_app(agents: dict[str, AcceptedAgent], settings: Settings) -> Fas
             return _error(400, "Expected a JSON object.")
         try:
             offer = SmallWebRTCRequest.from_dict(
-                bundled({k: v for k, v in body.items() if k in signaling_keys})
+                {k: v for k, v in body.items() if k in signaling_keys}
             )
         except Exception as exc:
             return _error(400, f"Invalid WebRTC signaling payload: {exc}")

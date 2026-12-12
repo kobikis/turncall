@@ -25,12 +25,14 @@ response validator the way `EvalScenarioResponse` calls `assertion_warnings`
 
 import re
 from collections.abc import Collection
+from datetime import date
 from typing import Any
 from urllib.parse import urlparse
 
 from loguru import logger
 
 from turncall.domain.models import AgentConfig
+from turncall.orchestrator import deepgram_llm_config
 
 # Any word/IPA pair is enough to ask a provider whether it has a dialect at all;
 # the answer does not depend on the word. Both are real so a future provider
@@ -40,12 +42,13 @@ _PROBE_IPA = "mɛtˈfɔɹmɪn"
 
 
 def config_warnings(
-    config: AgentConfig, kb_modes: Collection[str] = ()
+    config: AgentConfig, kb_modes: Collection[str] = (), *, today: date | None = None
 ) -> list[dict[str, Any]]:
     """Everything worth telling an author about this config, in `{code, message}`.
 
     `kb_modes` are the modes of the agent's linked knowledge bases, which live
-    in their own table rather than the config.
+    in their own table rather than the config. `today` is the clock the TTS
+    retirement warnings read, for tests.
 
     Never raises: the caller is a read of an agent, and losing the row to a
     failed advisory check would be a far worse bug than the one being reported.
@@ -63,6 +66,8 @@ def config_warnings(
                 flux_turns_on_s2s_warning(config),
                 unsendable_keyterms_warning(config),
                 *_retiring_model_warnings(config),
+                *deepgram_llm_config.program_warnings(config.llm),
+                *_tts_warnings(config, today=today),
             )
             if warning is not None
         ]
@@ -272,6 +277,34 @@ def _retiring_model_warnings(config: AgentConfig) -> list[dict[str, Any]]:
     )
 
 
+def _tts_warnings(config: AgentConfig, *, today: date | None) -> list[dict[str, Any]]:
+    """The TTS entries' retiring models and unsupported voices (#555), for the
+    primary voice and each `tts.failover` member.
+
+    A voice or model only means something for an entry that runs on OpenAI's
+    Realtime API, and the cross-provider Aura default is "never set" there
+    (`_tts_model_voice`'s own rule). Warned whatever the pipeline mode, as the
+    LLM's are: the read of the config is the same.
+    """
+    from turncall.orchestrator.pipeline_factory import _AURA_DEFAULT
+    from turncall.services.llm_models import tts_retiring_warnings
+    from turncall.services.openai_tts import voice_warning
+
+    entries = [
+        ("tts", config.tts),
+        *((f"tts.failover[{i}]", entry) for i, entry in enumerate(config.tts.failover)),
+    ]
+    named = [
+        (f"{field}.model", entry.provider, entry.model) for field, entry in entries
+    ]
+    voices = [
+        voice_warning(f"{field}.voice", entry.voice)
+        for field, entry in entries
+        if entry.provider == "openai" and entry.voice != _AURA_DEFAULT
+    ]
+    return [*tts_retiring_warnings(*named, today=today), *(v for v in voices if v)]
+
+
 def _respelling_warning(config: AgentConfig) -> dict[str, Any] | None:
     """Words whose "IPA" is the spelling typed back at us.
 
@@ -372,9 +405,9 @@ def _tts_service_class(provider: str) -> Any | None:
 
         return ElevenLabsTTSService
     if provider == "openai":
-        from pipecat.services.openai.tts import OpenAITTSService
+        from pipecat.services.openai.tts import OpenAIRealtimeTTSService
 
-        return OpenAITTSService
+        return OpenAIRealtimeTTSService
     if provider == "cartesia":
         from pipecat.services.cartesia.tts import CartesiaTTSService
 

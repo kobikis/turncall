@@ -162,6 +162,24 @@ def warn_ambience_skipped(target: ResolvedTarget) -> list[dict[str, Any]]:
     ]
 
 
+def warn_noise_suppression_skipped(target: ResolvedTarget) -> list[dict[str, Any]]:
+    """Say so when the agent has noise suppression on, which an eval never runs
+    (#573): the harness's caller audio is synthetic and clean, and filtering it
+    would only add variance unrelated to the agent's behaviour."""
+    if not target.config.noise_suppression.enabled:
+        return []
+    return [
+        {
+            "code": "noise_suppression_skipped",
+            "message": (
+                "the agent's noise suppression did not run: evals always run "
+                "without it, so a verdict never moves because of audio "
+                "filtering unrelated to the agent's behaviour."
+            ),
+        }
+    ]
+
+
 def warn_context_ignored(parsed: Any, target: ResolvedTarget) -> list[dict[str, Any]]:
     """Say so when a scenario's `context:` cannot reach a gpt-live-1 agent.
 

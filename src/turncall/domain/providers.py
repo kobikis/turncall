@@ -26,6 +26,7 @@ LLM_PROVIDERS = (
     "ollama",
     "custom_openai",
     "xai",
+    "deepgram",
 )
 TTS_PROVIDERS = ("deepgram", "openai", "elevenlabs", "cartesia", "xai")
 S2S_PROVIDERS = ("openai", "openai_live", "google", "aws", "xai", "elevenlabs")

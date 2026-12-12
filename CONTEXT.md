@@ -310,6 +310,21 @@ transport's output, and the frames the transport passes on are already mixed.
 Transcripts and post-call analysis read text, so they are identical to an agent
 without ambience.
 
+## Noise suppression
+
+**Noise suppression**:
+RNNoise run over the caller's audio before STT, VAD or a realtime model hears
+it, so background noise is taken out of what the agent listens to. The inbound
+mirror of [[ambience]]: ambience shapes what the caller hears, noise
+suppression shapes what the agent hears. Off unless an agent asks for it, on
+every voice transport, cascade and S2S alike, and never in an eval. It is never
+a reason for a call to fail: where it cannot filter, the caller's audio passes
+through unfiltered and the call's event log says why
+(`noise_suppression.unavailable`).
+_Avoid_: "noise cancellation" — that names active cancellation at the source
+(headsets, Krisp-style products); this is a filter on a recording of the line,
+and the word promises more than it does.
+
 ## Telephony
 
 **Carrier**:

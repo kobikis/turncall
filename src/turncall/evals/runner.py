@@ -54,6 +54,7 @@ from turncall.evals.run_warnings import (
     warn_context_ignored,
     warn_judge_changed,
     warn_never_mocked,
+    warn_noise_suppression_skipped,
     warn_unmatched_mocks,
     warn_worker_stale,
 )
@@ -534,6 +535,7 @@ async def _plan_run(
     warnings += await warn_judge_changed(session, run, harness)
     warnings += warn_worker_stale(harness)
     warnings += warn_ambience_skipped(target)
+    warnings += warn_noise_suppression_skipped(target)
     warnings += warn_context_ignored(parsed, target)
     if live_tools and (target.config.tools or target.config.mcp_servers):
         # The scenario typed the word, so this is allowed — but a real webhook

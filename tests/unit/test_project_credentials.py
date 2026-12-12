@@ -87,7 +87,7 @@ class TestCredentialResolution:
 
     def test_one_account_serves_every_role(self) -> None:
         served = accounts()
-        assert set(served["deepgram"]) == {"stt", "tts"}
+        assert set(served["deepgram"]) == {"stt", "tts", "llm"}
         assert set(served["openai"]) == {"stt", "llm", "tts", "s2s", "judge"}
         assert served["typesafe"] == {"judge": ["jev"]}
         assert served["openai"]["s2s"] == ["openai", "openai_live"]
@@ -183,7 +183,7 @@ class TestCredentialsReachTheServices:
         [
             ("deepgram", "pipecat.services.deepgram.tts", "DeepgramTTSService"),
             ("elevenlabs", "pipecat.services.elevenlabs.tts", "ElevenLabsTTSService"),
-            ("openai", "pipecat.services.openai.tts", "OpenAITTSService"),
+            ("openai", "pipecat.services.openai.tts", "OpenAIRealtimeTTSService"),
             ("cartesia", "pipecat.services.cartesia.tts", "CartesiaTTSService"),
             ("xai", "pipecat.services.xai.tts", "XAIHttpTTSService"),
         ],

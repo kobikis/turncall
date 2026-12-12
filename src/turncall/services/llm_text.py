@@ -23,6 +23,7 @@ from loguru import logger
 from turncall.adapters.http_client import get_http_client
 from turncall.domain.models import AWSConfig, LLMConfig
 from turncall.domain.providers import account_for
+from turncall.orchestrator.deepgram_llm_config import mip_opt_out
 from turncall.services.credentials import Credentials, current
 from turncall.services.llm_models import resolve_llm_model
 
@@ -97,6 +98,9 @@ def _resolve_api_key(config: LLMConfig, credentials: Credentials) -> str:
 
 def _resolve_base_url(config: LLMConfig) -> str:
     """Resolve the base URL for the LLM provider."""
+    if config.provider == "deepgram":
+        # Never the agent's base_url either: the key is the Deepgram account's.
+        return "https://api.deepgram.com/v1"
     if config.provider == "xai":
         # Never the agent's base_url (a 422 at the API, but a stored or inline
         # config is not re-read through it): the key is the xAI account's.
@@ -573,6 +577,13 @@ def _openai_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
 def _sampling(config: LLMConfig, *, tools: bool) -> dict[str, Any]:
     """Temperature, token limit and reasoning effort. On `openai`, what the
     model takes (services/openai_models.py); elsewhere as configured."""
+    if config.provider == "deepgram":
+        # `/v1/think` refuses a field it does not take, `max_tokens` among
+        # them (it has no output limit). Reasoning effort only when set.
+        body = {"temperature": config.temperature}
+        if config.reasoning_effort:
+            body["reasoning_effort"] = config.reasoning_effort
+        return body
     if config.provider != "openai":
         body: dict[str, Any] = {
             "temperature": config.temperature,
@@ -617,11 +628,13 @@ async def _complete_text_openai(
     it answers in words or hits the cap.
     """
     base_url = _resolve_base_url(config)
-    url = f"{base_url}/chat/completions"
+    deepgram = config.provider == "deepgram"
+    # Deepgram serves the same body at `/think`, with its own auth scheme.
+    url = f"{base_url}/think" if deepgram else f"{base_url}/chat/completions"
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+        headers["Authorization"] = f"{'Token' if deepgram else 'Bearer'} {api_key}"
 
     body: dict[str, Any] = {
         "model": config.model,
@@ -629,6 +642,8 @@ async def _complete_text_openai(
         "messages": list(messages),
         **_sampling(config, tools=bool(tools)),
     }
+    if deepgram and (opt_out := mip_opt_out(config.model)) is not None:
+        body["mip_opt_out"] = opt_out
     if config.provider == "openrouter" and config.fallback_models:
         # OpenRouter's `models` array — tried in order, primary first.
         body["models"] = [config.model, *config.fallback_models]
@@ -706,7 +721,7 @@ async def complete_text(
     voice call on the same project would. Omitted = the platform's keys.
 
     Supports: openai, ollama, custom_openai (BYOM), anthropic (Claude),
-    openrouter, bedrock, google (Gemini), xai (Grok).
+    openrouter, bedrock, google (Gemini), xai (Grok), deepgram (`/v1/think`).
 
     `aws` carries the agent's credential block for the bedrock provider. Callers
     that hold an AgentConfig should pass it; omitting it falls back to the

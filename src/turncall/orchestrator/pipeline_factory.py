@@ -10,7 +10,6 @@ from typing import Any
 from uuid import UUID
 
 from loguru import logger
-from openai import Timeout
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
@@ -252,8 +251,17 @@ def _stt_model(provider: str, configured: str, language: str | None = "en") -> s
     return _STT_DEFAULTS.get(provider, configured)
 
 
+def _redact_usage_kwargs(redact_usage: bool) -> dict[str, Any]:
+    """Deepgram's `redact_usage` setting, only when the project redacts (#572)."""
+    return {"redact_usage": True} if redact_usage else {}
+
+
 def _create_stt_service(
-    config: AgentConfig, credentials: Credentials, *, sample_rate: int = 8000
+    config: AgentConfig,
+    credentials: Credentials,
+    *,
+    sample_rate: int = 8000,
+    redact_usage: bool = False,
 ) -> Any:
     """Create STT service: deepgram, openai, elevenlabs, cartesia, assemblyai, xai.
 
@@ -267,6 +275,11 @@ def _create_stt_service(
     provider wants is filtered back out of the overflow, so a leftover
     `extra: {"keyterm": [...]}` cannot quietly override the managed field or
     reach a provider that would 400 on it.
+
+    `redact_usage` (#572) is the call's project having redaction on: Deepgram,
+    Nova and Flux alike, is then asked to store keyterms and the like as
+    `[REDACTED]` in its usage records. It beats the same key in `stt.extra`;
+    off, the request is exactly what it was.
     """
     provider = config.stt.provider
     model = _stt_model(provider, config.stt.model, config.stt.language)
@@ -279,6 +292,7 @@ def _create_stt_service(
                 **_overflow(config.stt.extra, "model", *keyterm_kwargs),
                 "model": model,
                 **keyterm_kwargs,
+                **_redact_usage_kwargs(redact_usage),
             },
             sample_rate=sample_rate,
             interruptions=config.interruption_enabled,
@@ -299,6 +313,7 @@ def _create_stt_service(
                 punctuate=True,
                 smart_format=True,
                 **keyterm_kwargs,
+                **_redact_usage_kwargs(redact_usage),
                 extra=_overflow(
                     config.stt.extra,
                     "model",
@@ -307,6 +322,7 @@ def _create_stt_service(
                     "punctuate",
                     "smart_format",
                     *keyterm_kwargs,
+                    *_redact_usage_kwargs(redact_usage),
                 ),
             ),
         )
@@ -400,6 +416,9 @@ def _create_assemblyai_stt(
 ) -> Any:
     """AssemblyAI Universal-Streaming, in pipecat's own turn mode.
 
+    On `assemblyai-stt-3-7-realtime-agent` that is pipecat's manual mode: the
+    caller's whole turn is one final, ended by VAD and Smart Turn alone.
+
     Pipecat builds the connection URL from its declared settings alone and
     never reads `extra`, so `stt.extra` is promoted onto them by name —
     `domain`, `mode`, `voice_focus`, `min_turn_silence` — or it would reach
@@ -407,10 +426,25 @@ def _create_assemblyai_stt(
     in silence. `vad_force_turn_endpoint` stays on: TurnCall's VAD and Smart
     Turn decide when the caller is done, and AssemblyAI returns finals at once.
     """
-    from pipecat.services.assemblyai.stt import AssemblyAISTTService
+    from pipecat.services.assemblyai.stt import (
+        AssemblyAISTTService,
+        is_manual_mode_model,
+    )
 
+    # Manual turns (#569) are an opt-in through the model: pipecat runs them on
+    # one model only (`MANUAL_MODE_MODEL_PREFIXES`) and raises on any other, so
+    # the default models are never asked. An explicit `stt.extra.mode` wins,
+    # and speaker labels keep pipecat's own choice (it refuses both together).
+    automatic = (
+        {"mode": "manual"}
+        if is_manual_mode_model(model)
+        and "mode" not in extra
+        and not extra.get("speaker_labels")
+        else {}
+    )
     settings = AssemblyAISTTService.Settings.from_mapping(
         {
+            **automatic,
             **_overflow(extra, "model", *keyterm_kwargs),
             "model": model,
             **keyterm_kwargs,
@@ -426,13 +460,19 @@ def _create_assemblyai_stt(
 
 
 def _create_stt_stage(
-    config: AgentConfig, credentials: Credentials, *, sample_rate: int
+    config: AgentConfig,
+    credentials: Credentials,
+    *,
+    sample_rate: int,
+    redact_usage: bool = False,
 ) -> Any:
     """The call's STT: the service itself, or it and its backups (#223). Each
     entry is built as `stt` would be, so its model resolves on its own terms.
     A group disagreeing on who ends the turn never gets here: agent acceptance
     refuses it (`deepgram_flux.mixes_flux`, #481, #503)."""
-    stt = _create_stt_service(config, credentials, sample_rate=sample_rate)
+    stt = _create_stt_service(
+        config, credentials, sample_rate=sample_rate, redact_usage=redact_usage
+    )
     if not config.stt.failover:
         return stt
     from turncall.orchestrator.failover import FailoverSTT
@@ -440,7 +480,9 @@ def _create_stt_stage(
     members = [(_stt_label(config.stt), stt)]
     for entry in config.stt.failover:
         backup = config.model_copy(update={"stt": entry})
-        service = _create_stt_service(backup, credentials, sample_rate=sample_rate)
+        service = _create_stt_service(
+            backup, credentials, sample_rate=sample_rate, redact_usage=redact_usage
+        )
         members.append((_stt_label(entry), service))
     return FailoverSTT(members)
 
@@ -660,6 +702,17 @@ def _create_llm_service(
             system_instruction=system_instruction,
         )
 
+    if provider == "deepgram":
+        from turncall.orchestrator.deepgram_llm import create_deepgram_llm
+
+        return create_deepgram_llm(
+            api_key=credentials.api_key("deepgram", config.llm.api_key),
+            model=model,
+            temperature=temperature,
+            reasoning_effort=effort,
+            system_instruction=system_instruction,
+        )
+
     if provider == "ollama":
         from pipecat.services.ollama.llm import OLLamaLLMService
 
@@ -762,7 +815,9 @@ _AURA_DEFAULT = "aura-2-helena-en"
 _TTS_DEFAULTS: dict[str, tuple[str | None, str | None]] = {
     "deepgram": (_AURA_DEFAULT, _AURA_DEFAULT),
     "elevenlabs": ("eleven_flash_v2_5", "Rachel"),
-    "openai": ("tts-1", "alloy"),
+    # No model: pipecat's Realtime default runs (#555). The voice is resolved
+    # against OpenAI's Realtime voices in `_tts_model_voice`.
+    "openai": (None, "alloy"),
     # Cartesia voices are account-specific ids and Pipecat has no default
     # either, so there is nothing sensible to guess; an unset voice warns.
     "cartesia": ("sonic-3.6", None),
@@ -784,8 +839,24 @@ def _tts_model_voice(config: AgentConfig) -> tuple[str | None, str | None]:
         # an HTTP 400 at connect, which ends the call before it says a word.
         logger.warning(f"tts_voice_not_deepgram: {voice!r}, using the model instead")
         voice = model if model and model.startswith("aura") else None
+    if provider == "openai":
+        return _openai_tts_model_voice(config.tts, model, voice)
     default_model, default_voice = _TTS_DEFAULTS.get(provider, (None, None))
     return model or default_model, voice or default_voice
+
+
+def _openai_tts_model_voice(
+    tts: Any, model: str | None, voice: str | None
+) -> tuple[str | None, str]:
+    """OpenAI's Realtime TTS reads the Speech API's models and voices as unset
+    (#555): a model named `tts-1` runs pipecat's default, and a voice the
+    Realtime API lacks runs `alloy`, said once per build in the agent read's
+    own words."""
+    from turncall.services import openai_tts
+
+    if voice and (message := openai_tts.unsupported_voice_message("tts.voice", voice)):
+        logger.warning("tts_voice_unsupported: {message}", message=message)
+    return openai_tts.resolve_model(model), openai_tts.resolve_voice(voice)
 
 
 def _tts_text_transforms(
@@ -880,14 +951,48 @@ def _warn_unusable_pronunciations(config: AgentConfig, tts: Any) -> None:
     )
 
 
-# The OpenAI SDK's default is 600s, retried twice. A request OpenAI never
-# answers (gpt-4o-mini-tts did, for hours, 2026-10-12) then held the call's
-# session — and its live-call slot — open up to half an hour after the caller
-# hung up, since the pipeline cannot end while it waits. The read timeout is
-# between chunks, so a long reply streaming steadily is never cut.
-# openai's own `Timeout`: its client is not plain httpx's, and reads an httpx
-# `Timeout` as a number.
-_OPENAI_TTS_TIMEOUT = Timeout(10.0, connect=5.0)
+def _openai_realtime_tts(
+    config: AgentConfig,
+    credentials: Credentials,
+    model: str | None,
+    voice: str,
+    **kwargs: Any,
+) -> Any:
+    """OpenAI TTS on the Realtime API (#555), the Speech API being shut down.
+
+    A reply OpenAI never answers (the Speech API's `gpt-4o-mini-tts` did, for
+    hours, 2026-10-12) would hold the call's session, and its live-call slot,
+    open after the caller hung up. The Speech API client's 10 s read timeout
+    becomes `stop_frame_timeout_s`: a reply whose audio is quiet that long is
+    closed with no audio, which `FailoverTTS` counts as a failed reply. Chunks
+    arriving steadily are never cut.
+    """
+    from pipecat.services.openai.tts import OpenAIRealtimeTTSService
+
+    from turncall.services import openai_tts
+
+    extra = config.tts.extra
+    settings: dict[str, Any] = {"voice": voice}
+    if model:
+        settings["model"] = model
+    if config.tts.speed != 1.0:
+        settings["speed"] = config.tts.speed
+    for key in openai_tts.EXTRA_SETTINGS:
+        if key in extra and not (key == "speed" and "speed" in settings):
+            settings[key] = extra[key]
+    dropped = sorted(set(extra) - set(openai_tts.EXTRA_SETTINGS))
+    if dropped:
+        logger.warning(
+            "tts_extra_dropped: openai tts.extra {keys} are not settings of the "
+            "Realtime TTS (instructions, speed, reasoning_effort are)",
+            keys=dropped,
+        )
+    return OpenAIRealtimeTTSService(
+        api_key=credentials.api_key("openai"),
+        settings=OpenAIRealtimeTTSService.Settings(**settings),
+        text_transforms=_tts_text_transforms(OpenAIRealtimeTTSService, config),
+        **{"stop_frame_timeout_s": openai_tts.BETWEEN_CHUNKS_SECONDS, **kwargs},
+    )
 
 
 def _create_tts_service(
@@ -962,21 +1067,7 @@ def _create_tts_service(
         )
 
     if provider == "openai":
-        from openai import DefaultAsyncHttpxClient
-        from pipecat.services.openai.tts import OpenAITTSService
-
-        return OpenAITTSService(
-            api_key=credentials.api_key("openai"),
-            http_client=DefaultAsyncHttpxClient(timeout=_OPENAI_TTS_TIMEOUT),
-            settings=OpenAITTSService.Settings(
-                model=model,
-                voice=voice,
-                **speed,
-                extra=_overflow(config.tts.extra, "model", "voice", "speed"),
-            ),
-            text_transforms=_tts_text_transforms(OpenAITTSService, config),
-            **kwargs,
-        )
+        return _openai_realtime_tts(config, credentials, model, voice, **kwargs)
 
     if provider == "cartesia":
         from pipecat.services.cartesia.tts import CartesiaTTSService
@@ -1101,6 +1192,11 @@ def _tts_runs(config: AgentConfig) -> str | None:
     """What a TTS label or warning names: the model, or the voice where that is
     what runs — Deepgram's voice is its model, and xAI TTS has no model."""
     model, voice = _tts_model_voice(config)
+    if config.tts.provider == "openai":
+        # An unset model is pipecat's Realtime default (#555), still a model.
+        from turncall.services.llm_models import OPENAI_REALTIME_TTS_MODEL
+
+        return model or OPENAI_REALTIME_TTS_MODEL
     return voice if config.tts.provider in ("deepgram", "xai") else model
 
 
@@ -1551,8 +1647,12 @@ def create_pipeline(
     knowledge_preamble: str = "",
     mcp_tools: list[Any] | None = None,
     avatar_enabled: bool = False,
+    redact_usage: bool = False,
 ) -> Pipeline:
     """Build a Pipecat pipeline from an AgentConfig.
+
+    redact_usage is the build's reading of the project's redaction (#572):
+    on, Deepgram STT is asked not to keep keyterms in its usage records.
 
     avatar_enabled is the build's decision (`avatar_gate`): a browser call
     whose Agent's Avatar has its id, cascade or speech-to-speech.
@@ -1574,7 +1674,12 @@ def create_pipeline(
 
     # --- Cascade pipeline (STT → LLM → TTS) ---
     # Create AI services
-    stt = _create_stt_stage(config, credentials, sample_rate=audio_sample_rate)
+    stt = _create_stt_stage(
+        config,
+        credentials,
+        sample_rate=audio_sample_rate,
+        redact_usage=redact_usage,
+    )
 
     # BYOM providers describe their tools in the prompt rather than advertising
     # them through the API: many local models (Gemma and friends) only do
