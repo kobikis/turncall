@@ -49,6 +49,7 @@ from turncall.domain.providers import (
     TTS_PROVIDERS,
 )
 from turncall.orchestrator import (
+    deepgram_llm_config,
     eleven_realtime,
     grok_voice,
     wait_reassurance,
@@ -170,6 +171,10 @@ class LLMConfigSchema(BaseModel):
             raise ValueError(msg)
         if self.provider == "xai" and (problem := xai_config.llm_refusal(self)):
             # The build applies the same rule to a call-init inline agent.
+            raise ValueError(problem)
+        if self.provider == "deepgram" and (
+            problem := deepgram_llm_config.llm_refusal(self)
+        ):
             raise ValueError(problem)
         return self
 

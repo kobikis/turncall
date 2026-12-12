@@ -47,6 +47,8 @@ _LLM_DEFAULTS: dict[str, str] = {
     # pipecat's own default for Grok: no reasoning delay, and the price of
     # grok-4.3, which matches its latency only at `reasoning_effort: none`.
     "xai": "grok-4.20-non-reasoning",
+    # Deepgram's own default, and the one model of theirs tuned for voice.
+    "deepgram": "think-fast",
 }
 
 
