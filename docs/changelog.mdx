@@ -15,6 +15,30 @@ on WebRTC, which did not send one).
 
 ## Added
 
+- **Noise suppression.** `noise_suppression: {"enabled": true}` on an agent
+  runs RNNoise on the caller's audio before transcription, turn detection or a
+  speech-to-speech model hears it, on every voice transport. Off by default.
+  It never ends a call: if it can't run, the audio goes through unfiltered and
+  the call's event log records why (`noise_suppression.unavailable`). Evals
+  skip it and say so (`noise_suppression_skipped`). See
+  [Noise Suppression](/guides/noise-suppression).
+- **Deepgram-hosted LLMs.** `llm.provider: "deepgram"` runs Deepgram's own
+  models (`think-fast` by default) on the `deepgram` account your speech
+  already uses, on voice and text, with tools, as an `llm.failover` member and
+  with `warm_up`. Requests opt out of Deepgram's Model Improvement Program,
+  except `think-fast`'s: Deepgram always keeps that model in it, and the agent
+  read warns of it (`model_improvement_program`). See
+  [Providers](/guides/providers).
+- **AssemblyAI manual turns.** Naming `assemblyai-stt-3-7-realtime-agent` as
+  the STT model runs AssemblyAI in manual turn mode: TurnCall's turn detection
+  decides when the caller has finished, and AssemblyAI sends one transcript
+  for the whole turn, so a phone number read in groups stays together. The
+  Universal-Streaming defaults, and what they cost, are unchanged. See
+  [Providers](/guides/providers).
+- **Redaction reaches Deepgram's usage records.** A project with
+  [redaction](/guides/redaction#what-is-redacted) on asks Deepgram to store
+  its speech-to-text usage records with sensitive fields, such as keyterms,
+  redacted (`redact_usage`).
 - **Deepgram transcribes audio evals.** An audio eval's judge can read the
   agent's replies through Deepgram instead of a local Moonshine model, so
   worker pods download no transcription model:
@@ -46,6 +70,22 @@ on WebRTC, which did not send one).
 
 ## Changed
 
+- **OpenAI voices run on OpenAI's Realtime TTS.** OpenAI shuts down its
+  Speech API (`tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`) on 2027-01-06, so
+  `tts.provider: "openai"` now speaks through Realtime TTS
+  (`gpt-realtime-2.1-mini` by default), failover members included. The
+  provider name is unchanged. An agent naming one of the three Speech API
+  models runs the Realtime default and its read warns (`model_retiring`). A
+  voice Realtime TTS doesn't have (`fable`, `nova`, `onyx`) runs as `alloy`,
+  with a `tts_voice_unsupported` warning. See
+  [Providers](/guides/providers#tts-options).
+- **pipecat 1.18**: the speech framework moves from 1.17 to 1.18. Nothing in
+  the API or agent config changes beyond the entries above. WebRTC calls get
+  aiortc's SCTP hardening. A tool call left in progress by a barge-in is
+  cancelled. A voice whose first audio is slow (xAI) is no longer taken for a
+  silent reply, so TTS failover keeps it. When the model moves a procedure
+  step beside a lookup, the caller is answered once, with both results in.
+  ADR-0037 records the review.
 - **GPT-Live agents run gpt-live-1.1 by default.** An `openai_live` agent that
   leaves `s2s.model` unset now runs `gpt-live-1.1`, OpenAI's successor to
   `gpt-live-1`: the same endpoint and price, more accurate transcription of the

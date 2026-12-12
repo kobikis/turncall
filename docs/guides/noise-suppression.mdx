@@ -1,0 +1,51 @@
+---
+title: Noise Suppression
+description: "Clean background noise out of the caller's audio before the agent hears it"
+---
+
+A caller on a busy street, in a car or next to a television is harder to
+understand: the transcription picks up words nobody said, and background
+voices can cut the agent off. Noise suppression runs
+[RNNoise](https://jmvalin.ca/demo/rnnoise/) on the caller's audio before
+anything else hears it, so speech-to-text, voice activity detection and a
+speech-to-speech model all get the cleaned audio.
+
+It is the inbound counterpart of [Ambience](/guides/ambience), which adds sound
+to what the caller hears. Noise suppression is off by default.
+
+## Turn it on
+
+```json
+{
+  "noise_suppression": {"enabled": true}
+}
+```
+
+- It works on every voice transport (Twilio, Telnyx, Asterisk, WebRTC and
+  WhatsApp calls), on cascade and speech-to-speech agents alike.
+- Remove the block, or set `"enabled": false`, to turn it off.
+- A value TurnCall can't read is a `422` when you save a stored agent. An
+  [inline agent from call-init](/guides/call-init) with one runs with noise
+  suppression off instead, so the call still goes ahead.
+
+## Behaviour to know
+
+- **It never ends a call.** If the filter can't run, the caller's audio goes
+  through unfiltered and the call carries on. The call's event log
+  (`GET /v1/calls/{id}/events`) records why, once per reason, as
+  `noise_suppression.unavailable` with a `reason`:
+
+  | `reason` | Means |
+  |---|---|
+  | `unsupported_rate` | The transport's audio rate is one RNNoise does not run at, so no filter was built |
+  | `engine_unavailable` | RNNoise could not start on this server |
+  | `filter_failed` | The filter raised an error during the call |
+
+  This event is stored only: it is not sent to webhooks or your `server_url`.
+- **It does not run in evals.** An eval's caller audio is synthetic and
+  already clean, so filtering it would only add variance unrelated to the
+  agent. An eval run on an agent with noise suppression carries a
+  `noise_suppression_skipped` warning instead.
+- **It is not noise cancellation for the agent's voice.** It only filters what
+  the caller sends. The agent's own speech, and any [ambience](/guides/ambience),
+  is untouched.
