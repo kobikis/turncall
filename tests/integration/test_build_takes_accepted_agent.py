@@ -43,7 +43,12 @@ from tests.integration.test_handoff_stored_acceptance import _stored_before_the_
 from tests.integration.test_session_message_rate import _enable_whatsapp
 from tests.integration.test_text_session_variables import CallInitServer
 from turncall.domain.models import LLMConfig, S2SConfig, TTSConfig
-from turncall.orchestrator import eleven_realtime, grok_voice, xai_config
+from turncall.orchestrator import (
+    deepgram_llm_config,
+    eleven_realtime,
+    grok_voice,
+    xai_config,
+)
 from turncall.orchestrator.deepgram_flux import MIXED_FLUX_GROUP
 
 pytestmark = pytest.mark.integration
@@ -62,6 +67,20 @@ FORMER_BUILD_RULES = {
         {"llm": {"failover": [{"provider": "xai", "base_url": "https://gw.example"}]}},
         "llm.failover[0]",
         xai_config.llm_refusal(LLMConfig(provider="xai", base_url="https://gw.x")),
+    ),
+    "deepgram_llm_base_url": (
+        {"llm": {"provider": "deepgram", "base_url": "https://gw.example"}},
+        "llm",
+        deepgram_llm_config.llm_refusal(
+            LLMConfig(provider="deepgram", base_url="https://gw.x")
+        ),
+    ),
+    "deepgram_llm_failover_base_url": (
+        {"llm": {"failover": [{"provider": "deepgram", "base_url": "https://gw.x"}]}},
+        "llm.failover[0]",
+        deepgram_llm_config.llm_refusal(
+            LLMConfig(provider="deepgram", base_url="https://gw.x")
+        ),
     ),
     "xai_tts_speed": (
         {"tts": {"provider": "xai", "speed": 2.0}},

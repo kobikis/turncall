@@ -677,6 +677,17 @@ def _create_llm_service(
             system_instruction=system_instruction,
         )
 
+    if provider == "deepgram":
+        from turncall.orchestrator.deepgram_llm import create_deepgram_llm
+
+        return create_deepgram_llm(
+            api_key=credentials.api_key("deepgram", config.llm.api_key),
+            model=model,
+            temperature=temperature,
+            reasoning_effort=effort,
+            system_instruction=system_instruction,
+        )
+
     if provider == "ollama":
         from pipecat.services.ollama.llm import OLLamaLLMService
 

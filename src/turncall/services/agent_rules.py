@@ -43,6 +43,7 @@ from turncall.domain.cancellable_tools import cancellable_refusal
 from turncall.domain.models import AgentConfig, resolve_delegation
 from turncall.domain.procedure_graph import procedures_refusal
 from turncall.orchestrator import (
+    deepgram_llm_config,
     eleven_realtime,
     grok_voice,
     wait_reassurance,
@@ -152,6 +153,21 @@ def _xai_llm(config: AgentConfig, kb_modes: Sequence[str]) -> Iterator[AgentRefu
             yield AgentRefusal(problem, field)
 
 
+def _deepgram_llm(
+    config: AgentConfig, kb_modes: Sequence[str]
+) -> Iterator[AgentRefusal]:
+    if not _builds_an_llm(config, kb_modes):
+        return
+    members = [("llm", config.llm)] + [
+        (f"llm.failover[{i}]", entry) for i, entry in enumerate(config.llm.failover)
+    ]
+    for field, llm in members:
+        if llm.provider == "deepgram" and (
+            problem := deepgram_llm_config.llm_refusal(llm)
+        ):
+            yield AgentRefusal(problem, field)
+
+
 def _xai_tts(config: AgentConfig, _kb_modes: Sequence[str]) -> Iterator[AgentRefusal]:
     if config.pipeline_mode == "s2s":
         return
@@ -229,6 +245,7 @@ def _cancellable_tools(
 _RULES: tuple[Rule, ...] = (
     _flux_group,
     _xai_llm,
+    _deepgram_llm,
     _xai_tts,
     _realtime,
     _wait_reassurance,
