@@ -20,12 +20,7 @@ pytestmark = pytest.mark.unit
 
 # pipecat 1.14's `tts_service.py` subclasses its own deprecated
 # `AudioContextTTSService` at import: nothing TurnCall calls.
-#
-# `OpenAITTSService` is deprecated since pipecat 1.18 (OpenAI shuts the Speech
-# API down on 2027-01-06) and TurnCall still builds it for `tts.provider:
-# "openai"`. ADR-0037: moving it to `OpenAIRealtimeTTSService` is #555's work,
-# and #555 deletes it from this list.
-PIPECATS_OWN = ("`AudioContextTTSService`", "`OpenAITTSService`")
+PIPECATS_OWN = ("`AudioContextTTSService`",)
 
 _SCRIPT = textwrap.dedent(
     """

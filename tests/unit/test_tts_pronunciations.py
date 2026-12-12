@@ -163,12 +163,13 @@ class TestThePipeline:
         """A provider that cannot render a word leaves it as written rather than
         producing no text — losing a word is a mispronunciation, losing the
         text is a dead call."""
-        from pipecat.services.openai.tts import OpenAITTSService
+        from pipecat.services.openai.tts import OpenAIRealtimeTTSService
 
         from turncall.orchestrator.pipeline_factory import _tts_text_transforms
 
         *_, (_, transform) = _tts_text_transforms(
-            OpenAITTSService, AgentConfig(tts=TTSConfig(pronunciations=METFORMIN))
+            OpenAIRealtimeTTSService,
+            AgentConfig(tts=TTSConfig(pronunciations=METFORMIN)),
         )
 
         assert await transform("Take your Metformin", "*") == "Take your Metformin"

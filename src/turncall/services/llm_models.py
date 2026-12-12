@@ -68,6 +68,20 @@ _RETIREMENTS: dict[tuple[str, str], Retirement] = {
 }
 
 
+# OpenAI shuts the Speech API down on this date (#555); every model on it goes
+# at once. `tts.provider: "openai"` is built on the Realtime TTS service, so
+# these names are read as unset (`services/openai_tts.resolve_model`) and the
+# service's own default runs — which is what the table names as the replacement.
+OPENAI_REALTIME_TTS_MODEL = "gpt-realtime-2.1-mini"
+_SPEECH_API_SHUTDOWN = date(2027, 1, 6)
+
+# The TTS sibling of `_RETIREMENTS`, keyed the same way: (provider, model).
+_TTS_RETIREMENTS: dict[tuple[str, str], Retirement] = {
+    ("openai", model): Retirement(_SPEECH_API_SHUTDOWN, OPENAI_REALTIME_TTS_MODEL)
+    for model in ("tts-1", "tts-1-hd", "gpt-4o-mini-tts")
+}
+
+
 def _today() -> date:
     return datetime.now(UTC).date()
 
@@ -191,3 +205,43 @@ def _log_retired(model: str, replacement: str) -> None:
         model=model,
         replacement=replacement,
     )
+
+
+def tts_retirement(provider: str, model: str | None) -> Retirement | None:
+    """When this provider retires this TTS model, or None if it has no date."""
+    return _TTS_RETIREMENTS.get((provider, model or ""))
+
+
+def tts_retiring_warnings(
+    *named: tuple[str, str, str | None], today: date | None = None
+) -> list[dict[str, Any]]:
+    """`model_retiring` warnings for each `(field, provider, model)` that names
+    a TTS model its vendor is retiring, until the day it goes (#555).
+
+    The same shape as `retiring_warning`'s. Derived on every read and never
+    stored; `today` is the injected clock. From the shutdown date on there is
+    nothing left to warn of: the model is already gone and the replacement is
+    what has been running.
+    """
+    now = today or _today()
+    warnings: list[dict[str, Any]] = []
+    for field, provider, model in named:
+        retiring = tts_retirement(provider, model)
+        if retiring is None or now >= retiring.retires_on:
+            continue
+        warnings.append(
+            {
+                "code": "model_retiring",
+                "message": (
+                    f"{field}: {provider} retires '{model}' on "
+                    f"{retiring.retires_on.isoformat()}. TurnCall already runs "
+                    f"'{retiring.replacement}' for it. Name a current model to "
+                    "choose what runs."
+                ),
+                "model": model,
+                "retires_on": retiring.retires_on.isoformat(),
+                "replacement": retiring.replacement,
+                "field": field,
+            }
+        )
+    return warnings

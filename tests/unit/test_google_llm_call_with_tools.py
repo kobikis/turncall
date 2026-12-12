@@ -120,9 +120,10 @@ async def test_a_google_agent_calls_its_tool_and_answers_from_the_result(
             }
         ],
         "smart_turn_detection": False,
-        # Never used in text mode; chosen so nothing opens a socket at start.
+        # Never used in text mode; chosen so nothing opens a socket at start
+        # (xAI's TTS is HTTP; OpenAI's is a Realtime WebSocket since #555).
         "stt": {"provider": "openai"},
-        "tts": {"provider": "openai", "voice": "alloy"},
+        "tts": {"provider": "xai", "voice": "eve"},
     }
     target = ResolvedTarget(
         project_id=uuid4(),
@@ -148,7 +149,9 @@ async def test_a_google_agent_calls_its_tool_and_answers_from_the_result(
         scenario_mod.with_modality(definition, EvalModality.TEXT), name="gemini-tools"
     )
     mocks = ToolMocks(responses={"lookup_order": {"status": "shipped Monday"}})
-    keys = Credentials(platform={"google": "g-key", "openai": "sk-unused"})
+    keys = Credentials(
+        platform={"google": "g-key", "openai": "sk-unused", "xai": "x-unused"}
+    )
     agent_errors: list[str] = []
 
     with patch(
