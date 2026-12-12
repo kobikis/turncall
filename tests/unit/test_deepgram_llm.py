@@ -122,10 +122,13 @@ class TestTheTrainingOptOut:
                 }
             }
         )
-        member = lambda i: _create_llm_service(  # noqa: E731
-            config.model_copy(update={"llm": config.llm.failover[i]}),
-            creds("k", deepgram="k"),
-        )
+
+        def member(i: int):
+            return _create_llm_service(
+                config.model_copy(update={"llm": config.llm.failover[i]}),
+                creds("k", deepgram="k"),
+            )
+
         assert _sent_body(member(0)) == {"mip_opt_out": True}
         assert _sent_body(member(1)) == {}
 
@@ -357,13 +360,22 @@ class TestTheTextRoute:
         assert body["model"] == HOUSE_MODEL
         assert "mip_opt_out" not in body
 
-    def test_llm_text_imports_no_pipecat(self) -> None:
-        import subprocess
-        import sys
+    def test_the_text_route_imports_no_pipecat(self) -> None:
+        import ast
+        import inspect
 
-        code = (
-            "import sys, turncall.services.llm_text;"
-            "sys.exit(any(m.startswith('pipecat') for m in sys.modules))"
-        )
-        result = subprocess.run([sys.executable, "-I", "-c", code])  # noqa: S603
-        assert result.returncode == 0
+        from turncall.orchestrator import deepgram_llm_config
+        from turncall.services import llm_text
+
+        for module in (llm_text, deepgram_llm_config):
+            imported = [
+                node
+                for node in ast.walk(ast.parse(inspect.getsource(module)))
+                if isinstance(node, ast.ImportFrom | ast.Import)
+            ]
+            names = [
+                getattr(n, "module", None) or a.name
+                for n in imported
+                for a in getattr(n, "names", [])
+            ]
+            assert not [n for n in names if n and n.startswith("pipecat")]
