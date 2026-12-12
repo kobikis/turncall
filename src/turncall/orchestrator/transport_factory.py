@@ -121,6 +121,7 @@ def create_carrier_transport(
     stream: CarrierStream,
     *,
     mixer: Any = None,
+    noise_filter: Any = None,
 ) -> Any:
     """A carrier media-stream transport, its serializer chosen by `carrier`.
 
@@ -147,12 +148,13 @@ def create_carrier_transport(
             audio_out_sample_rate=rate,
             audio_out_channels=1,
             audio_out_mixer=mixer,
+            audio_in_filter=noise_filter,
             serializer=media.serializer(stream),
         ),
     )
 
 
-def create_webrtc_transport(*, mixer: Any = None) -> Any:
+def create_webrtc_transport(*, mixer: Any = None, noise_filter: Any = None) -> Any:
     """Create a WebRTC transport for browser-based calls."""
     from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
     from pipecat.transports.smallwebrtc.transport import (
@@ -174,6 +176,7 @@ def create_webrtc_transport(*, mixer: Any = None) -> Any:
                 audio_out_sample_rate=WEBRTC_SAMPLE_RATE,
                 audio_out_channels=1,
                 audio_out_mixer=mixer,
+                audio_in_filter=noise_filter,
             ),
         ),
         connection,
@@ -181,7 +184,11 @@ def create_webrtc_transport(*, mixer: Any = None) -> Any:
 
 
 def create_whatsapp_transport(
-    connection: Any, *, video_out: bool = False, mixer: Any = None
+    connection: Any,
+    *,
+    video_out: bool = False,
+    mixer: Any = None,
+    noise_filter: Any = None,
 ) -> Any:
     """Wrap a pre-established SmallWebRTCConnection in a transport.
 
@@ -200,6 +207,7 @@ def create_whatsapp_transport(
         audio_out_sample_rate=WEBRTC_SAMPLE_RATE,
         audio_out_channels=1,
         audio_out_mixer=mixer,
+        audio_in_filter=noise_filter,
     )
     if video_out:
         params.video_out_enabled = True

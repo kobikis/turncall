@@ -11,7 +11,8 @@ rest, once for every edge:
   happens — a build that raises, a cancellation before the start, the end of
   the call (where `CallSession` closes them) — in the task that opened them,
   which an MCP transport's anyio cancel scopes require;
-- the ambience mixer, at the edge's rate, handed to the edge's factory;
+- the ambience mixer, at the edge's rate, handed to the edge's factory, and
+  the input noise filter (#573) beside it;
 - the call context, with the inline-agent sentinel (ADR-0017);
 - the build (an accepted agent only, #481) and the start.
 
@@ -37,6 +38,7 @@ from turncall.config import get_settings
 from turncall.config.settings import Settings
 from turncall.orchestrator.ambience import build_ambience_mixer
 from turncall.orchestrator.call_session import CallSession, finalize_call
+from turncall.orchestrator.noise_suppression import build_noise_filter
 from turncall.orchestrator.pipeline_builder import build_call_pipeline
 from turncall.orchestrator.pipeline_factory import DYNAMIC_AGENT_ID, CallContext
 from turncall.services import drain
@@ -85,8 +87,9 @@ class CallToRun:
 
 @dataclass(frozen=True)
 class TransportFactory:
-    """An edge's transport: `make(mixer=...)` builds it around the call's
-    ambience mixer (None for no room), at `sample_rate`. `carries_video` is a browser
+    """An edge's transport: `make(mixer=..., noise_filter=...)` builds it
+    around the call's ambience mixer (None for no room) and its input noise
+    filter (None for none, #573), at `sample_rate`. `carries_video` is a browser
     call's, the only one that can show an Avatar."""
 
     make: Callable[..., Any]
@@ -205,6 +208,15 @@ async def _pipeline(
     mcp_tools: list[Any],
 ) -> CallSession:
     """The mixer, the transport built around it, and the pipeline on both."""
+    context = call_context(
+        call_id=call.call_id,
+        project_id=call.project_id,
+        agent_id=call.agent.agent_id,
+        call_sid=call.call_sid,
+        stream_sid=call.stream_sid,
+        session_factory=call.session_factory,
+        mcp_manager=mcp_manager,
+    )
     mixer = await build_ambience_mixer(
         call.agent.config,
         project_id=call.project_id,
@@ -212,18 +224,13 @@ async def _pipeline(
         session_factory=call.session_factory,
         settings=settings,
     )
+    noise_filter = await build_noise_filter(
+        call.agent.config, context, sample_rate=make_transport.sample_rate
+    )
     return await build_call_pipeline(
         agent=call.agent,
-        transport=make_transport.make(mixer=mixer),
-        call_context=call_context(
-            call_id=call.call_id,
-            project_id=call.project_id,
-            agent_id=call.agent.agent_id,
-            call_sid=call.call_sid,
-            stream_sid=call.stream_sid,
-            session_factory=call.session_factory,
-            mcp_manager=mcp_manager,
-        ),
+        transport=make_transport.make(mixer=mixer, noise_filter=noise_filter),
+        call_context=context,
         settings=settings,
         session_factory=call.session_factory,
         audio_sample_rate=make_transport.sample_rate,

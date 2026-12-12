@@ -201,6 +201,7 @@ _IDENTIFIERS_BY_EVENT: dict[str, frozenset[str]] = {
     "call.failed": frozenset({"reason"}),
     "call.rejected": frozenset({"reason"}),
     "avatar.unavailable": frozenset({"reason"}),
+    "noise_suppression.unavailable": frozenset({"reason"}),
     # `load_skill`, or #427's `limit`: why, as a word of TurnCall's.
     "skill.loaded": frozenset({"reason"}),
     "skill.unloaded": frozenset({"reason"}),

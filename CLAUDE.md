@@ -818,6 +818,34 @@ DELETE /v1/ambience-sounds/{id}       # 409 naming the agents while any names it
 Key files: `services/ambience_ingest.py`, `api/v1/ambience.py`,
 `orchestrator/ambience.py`, `storage/repositories/ambience_repo.py`.
 
+## Noise suppression
+
+RNNoise on the caller's audio (#573; the inbound mirror of ambience,
+never called "noise cancellation"). Agent config `noise_suppression:
+{"enabled": true}`, off by default, RNNoise only (`NoiseSuppressionConfig` in
+the domain, `NoiseSuppressionSchema` at the API: a malformed value is a 422 on
+a stored agent; an inline agent's reads as off with a warning, never failing
+the call). pipecat's `RNNoiseFilter` becomes the transport's `audio_in_filter`,
+so STT, VAD and a realtime model hear the cleaned audio, on every voice
+transport, cascade and S2S. Needs pipecat's `rnnoise` extra (`pyrnnoise`).
+
+- **`run_call` hands it over**, beside the ambience mixer:
+  `make(mixer=, noise_filter=)` (`orchestrator/noise_suppression.build_noise_filter`),
+  so no edge remembers it. Each voice factory takes `noise_filter`; the eval
+  transport deliberately does not. `tests/unit/test_noise_suppression.py` fails
+  on a factory that drops it, as `test_ambience_wiring.py` does for the mixer.
+- **Never a reason to fail.** A transport rate outside `FILTER_RATES` is
+  skipped at build; an engine that cannot start, or a filter that raises, lets
+  the audio through unfiltered (`ReportingRNNoiseFilter`). Each records a
+  stored-only `noise_suppression.unavailable {reason}` call event, the shape of
+  `avatar.unavailable`: once per reason, never dispatched, none in an eval or
+  with no database. `reason` is `NoiseSuppressionUnavailableReason`
+  (`unsupported_rate`, `engine_unavailable`, `filter_failed`), an identifier
+  in `redaction._IDENTIFIERS_BY_EVENT`.
+- **Evals skip it**: the run carries a `noise_suppression_skipped` warning
+  (`evals/run_warnings.warn_noise_suppression_skipped`). `turncall-demo`
+  accepts agents with it on (no event is stored there).
+
 ## Website demo
 
 `turncall-demo` (`turncall/demo/`) runs agents from a JSON file over WebRTC with
@@ -2776,7 +2804,7 @@ provider_call_id}`. Dispatched only — there is no event log to store it on.
 Stored-only call events — on the call's event log (`GET /v1/calls/{id}/events`),
 never sent to webhook subscribers, none in an eval: `metrics.turn` (#176),
 `delegation.completed` (#247), `avatar.unavailable` (#402, see "Video
-Avatar"), `procedure.step` / `procedure.refused` / `procedure.left` (#443, #448, see "Procedures"),
+Avatar"), `noise_suppression.unavailable` (#573, see "Noise suppression"), `procedure.step` / `procedure.refused` / `procedure.left` (#443, #448, see "Procedures"),
 `voicemail.detected`, and the log's own
 `call.ended` rows (the carrier's: Twilio's `completed`/`busy`/`no-answer`
 status callback, Telnyx's hangup; and the agent's hangup marker, source

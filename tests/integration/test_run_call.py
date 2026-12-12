@@ -85,12 +85,14 @@ class Edge:
     def __init__(self) -> None:
         self.transport = FakeTransport()
         self.mixers: list[Any] = []
+        self.filters: list[Any] = []
 
     def factory(self) -> TransportFactory:
         return TransportFactory(make=self._make, sample_rate=16000)
 
-    def _make(self, mixer: Any) -> FakeTransport:
+    def _make(self, mixer: Any, noise_filter: Any = None) -> FakeTransport:
         self.mixers.append(mixer)
+        self.filters.append(noise_filter)
         return self.transport
 
 
@@ -182,6 +184,25 @@ async def _redis_or_skip() -> None:
         await get_redis().ping()
     except Exception:
         pytest.skip("Redis not reachable")
+
+
+async def test_noise_suppression_is_handed_to_the_edge_only_when_asked(monkeypatch):
+    """#573: `run_call` builds the input filter, so no edge remembers it."""
+    async with run_app(
+        SCRIPT, set_env=monkeypatch.setenv, set_attr=monkeypatch.setattr
+    ) as app:
+        await _redis_or_skip()
+        on = {**AGENT, "noise_suppression": {"enabled": True}}
+        edges = []
+        for config in (AGENT, on):
+            call, edge = await _opened(app, config), Edge()
+            await run_call(call, edge.factory(), own_task=True)
+            await edge.transport.hang_up()
+            await _until(_drained)
+            edges.append(edge)
+
+    assert edges[0].filters == [None]
+    assert type(edges[1].filters[0]).__name__ == "ReportingRNNoiseFilter"
 
 
 async def test_a_running_call_holds_its_slot_and_is_counted(monkeypatch):
