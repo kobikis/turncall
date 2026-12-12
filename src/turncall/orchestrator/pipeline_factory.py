@@ -399,6 +399,9 @@ def _create_assemblyai_stt(
 ) -> Any:
     """AssemblyAI Universal-Streaming, in pipecat's own turn mode.
 
+    On `assemblyai-stt-3-7-realtime-agent` that is pipecat's manual mode: the
+    caller's whole turn is one final, ended by VAD and Smart Turn alone.
+
     Pipecat builds the connection URL from its declared settings alone and
     never reads `extra`, so `stt.extra` is promoted onto them by name —
     `domain`, `mode`, `voice_focus`, `min_turn_silence` — or it would reach
@@ -406,10 +409,25 @@ def _create_assemblyai_stt(
     in silence. `vad_force_turn_endpoint` stays on: TurnCall's VAD and Smart
     Turn decide when the caller is done, and AssemblyAI returns finals at once.
     """
-    from pipecat.services.assemblyai.stt import AssemblyAISTTService
+    from pipecat.services.assemblyai.stt import (
+        AssemblyAISTTService,
+        is_manual_mode_model,
+    )
 
+    # Manual turns (#569) are an opt-in through the model: pipecat runs them on
+    # one model only (`MANUAL_MODE_MODEL_PREFIXES`) and raises on any other, so
+    # the default models are never asked. An explicit `stt.extra.mode` wins,
+    # and speaker labels keep pipecat's own choice (it refuses both together).
+    automatic = (
+        {"mode": "manual"}
+        if is_manual_mode_model(model)
+        and "mode" not in extra
+        and not extra.get("speaker_labels")
+        else {}
+    )
     settings = AssemblyAISTTService.Settings.from_mapping(
         {
+            **automatic,
             **_overflow(extra, "model", *keyterm_kwargs),
             "model": model,
             **keyterm_kwargs,
