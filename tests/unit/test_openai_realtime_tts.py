@@ -7,6 +7,7 @@ agent read says so.
 """
 
 from datetime import date
+from typing import Any
 
 import pytest
 from pipecat.frames.frames import ErrorFrame, TTSSpeakFrame
@@ -32,11 +33,13 @@ ON = date(2027, 1, 6)
 PIPECAT_DEFAULT_MODEL = "gpt-realtime-2.1-mini"
 
 
-def _config(**tts: object) -> AgentConfig:
-    return AgentConfig(system_prompt="hi", tts=TTSConfig(provider="openai", **tts))  # type: ignore[arg-type]
+def _config(**tts: Any) -> AgentConfig:
+    return AgentConfig.model_validate(
+        {"system_prompt": "hi", "tts": {"provider": "openai", **tts}}
+    )
 
 
-def _service(**tts: object) -> OpenAIRealtimeTTSService:
+def _service(**tts: Any) -> OpenAIRealtimeTTSService:
     return _create_tts_service(_config(**tts), creds("sk-test"))
 
 
