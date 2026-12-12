@@ -2,7 +2,7 @@
 
 The unit suite mocks the client, so this is what says `/v1/think` accepts what
 TurnCall sends: the voice service (pipecat's) and the text route, on
-`think-fast` and on a named model, both sent `mip_opt_out`.
+`think-fast` (no opt-out sent) and on a model that takes `mip_opt_out`.
 
 Live: needs DEEPGRAM_API_KEY. Skipped without one.
 """

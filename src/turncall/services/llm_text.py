@@ -23,7 +23,7 @@ from loguru import logger
 from turncall.adapters.http_client import get_http_client
 from turncall.domain.models import AWSConfig, LLMConfig
 from turncall.domain.providers import account_for
-from turncall.orchestrator.deepgram_llm_config import MIP_OPT_OUT
+from turncall.orchestrator.deepgram_llm_config import mip_opt_out
 from turncall.services.credentials import Credentials, current
 from turncall.services.llm_models import resolve_llm_model
 
@@ -642,8 +642,8 @@ async def _complete_text_openai(
         "messages": list(messages),
         **_sampling(config, tools=bool(tools)),
     }
-    if deepgram:
-        body["mip_opt_out"] = MIP_OPT_OUT
+    if deepgram and (opt_out := mip_opt_out(config.model)) is not None:
+        body["mip_opt_out"] = opt_out
     if config.provider == "openrouter" and config.fallback_models:
         # OpenRouter's `models` array — tried in order, primary first.
         body["models"] = [config.model, *config.fallback_models]

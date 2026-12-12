@@ -2,7 +2,7 @@
 
 Voice on pipecat's `DeepgramLLMService`, text on TurnCall's OpenAI-style
 dialect against `/v1/think`, both on the `deepgram` account. The training
-opt-out is one rule, `deepgram_llm_config.MIP_OPT_OUT`, used by both routes.
+opt-out is one rule, `deepgram_llm_config.mip_opt_out`, used by both routes.
 """
 
 import json
@@ -16,6 +16,7 @@ from tests.accepted import accepted
 from tests.conftest import creds
 from turncall.api.v1.schemas.agents import AgentConfigSchema
 from turncall.domain.models import AgentConfig, LLMConfig
+from turncall.orchestrator.config_warnings import config_warnings
 from turncall.orchestrator.pipeline_factory import _create_llm_service
 from turncall.services.credentials import Credentials
 from turncall.services.llm_text import (
@@ -100,18 +101,16 @@ class TestTheVoiceService:
 
 @pytest.mark.unit
 class TestTheTrainingOptOut:
-    def test_sent_on_a_named_model(self) -> None:
+    def test_sent_on_every_model_but_think_fast(self) -> None:
         assert _sent_body(_voice({"model": OTHER_MODEL}, deepgram="k")) == {
             "mip_opt_out": True
         }
 
-    def test_sent_for_the_default_model_think_fast(self) -> None:
-        assert _sent_body(_voice({}, deepgram="k")) == {"mip_opt_out": True}
-        assert _sent_body(_voice({"model": HOUSE_MODEL}, deepgram="k")) == {
-            "mip_opt_out": True
-        }
+    def test_nothing_is_sent_for_think_fast(self) -> None:
+        assert _sent_body(_voice({}, deepgram="k")) == {}
+        assert _sent_body(_voice({"model": HOUSE_MODEL}, deepgram="k")) == {}
 
-    def test_every_failover_member_carries_it(self) -> None:
+    def test_a_failover_member_carries_it_by_its_own_model(self) -> None:
         config = AgentConfig.model_validate(
             {
                 "llm": {
@@ -131,7 +130,7 @@ class TestTheTrainingOptOut:
             )
 
         assert _sent_body(member(0)) == {"mip_opt_out": True}
-        assert _sent_body(member(1)) == {"mip_opt_out": True}
+        assert _sent_body(member(1)) == {}
 
     @pytest.mark.asyncio
     async def test_warm_up_opts_out_too_and_asks_for_no_token_cap(self) -> None:
@@ -222,6 +221,44 @@ class TestRefusals:
 
     def test_a_plain_deepgram_agent_is_accepted(self) -> None:
         accepted({"llm": {"provider": "deepgram"}})
+
+
+@pytest.mark.unit
+class TestTheReadWarning:
+    def _warnings(self, llm: dict) -> list[dict]:
+        config = AgentConfig.model_validate({"llm": llm})
+        return [
+            w
+            for w in config_warnings(config)
+            if w["code"] == "model_improvement_program"
+        ]
+
+    def test_an_unset_model_runs_think_fast_and_warns(self) -> None:
+        [warning] = self._warnings({"provider": "deepgram"})
+        assert warning["field"] == "llm.model"
+        assert "Model Improvement Program" in warning["message"]
+
+    def test_another_model_does_not(self) -> None:
+        assert self._warnings({"provider": "deepgram", "model": OTHER_MODEL}) == []
+
+    def test_each_failover_member_on_think_fast_is_named(self) -> None:
+        warnings = self._warnings(
+            {
+                "provider": "openai",
+                "failover": [
+                    {"provider": "deepgram", "model": OTHER_MODEL},
+                    {"provider": "deepgram", "model": HOUSE_MODEL},
+                    {"provider": "deepgram"},
+                ],
+            }
+        )
+        assert [w["field"] for w in warnings] == [
+            "llm.failover[1].model",
+            "llm.failover[2].model",
+        ]
+
+    def test_another_provider_never_warns(self) -> None:
+        assert self._warnings({"provider": "openai", "model": HOUSE_MODEL}) == []
 
 
 @pytest.fixture
