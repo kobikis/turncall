@@ -107,7 +107,8 @@ class TestCartesiaDefaultModel:
 
     def test_openai_falls_back_to_its_own_model_and_voice(self) -> None:
         svc = _create_tts_service(_config(provider="openai"), creds("sk-test"))
-        assert svc._settings.model == "tts-1"
+        # No model of ours: pipecat's Realtime default runs (#555).
+        assert svc._settings.model == "gpt-realtime-2.1-mini"
         assert svc._settings.voice == "alloy"
 
     def test_elevenlabs_falls_back_to_its_own_model_and_voice(self) -> None:

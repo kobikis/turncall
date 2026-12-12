@@ -288,30 +288,29 @@ class TestTTS:
     async def test_a_stalled_openai_tts_hands_the_greeting_to_the_backup(
         self,
     ) -> None:
-        """End to end through pipecat's own verdict: the real OpenAI service
-        against a server that never answers, as `gpt-4o-mini-tts` did."""
-        from openai import DefaultAsyncHttpxClient, Timeout
-        from pipecat.services.openai.tts import OpenAITTSService
+        """End to end through pipecat's own verdict: the real OpenAI Realtime
+        TTS against a server that never answers, as `gpt-4o-mini-tts` did."""
+        from pipecat.services.openai.tts import OpenAIRealtimeTTSService
+        from websockets.asyncio.server import serve
 
-        async def never(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-            await reader.read()  # answer nothing; done when the client gives up
-            writer.close()
+        async def never(connection) -> None:
+            # Accept the session and answer nothing, as the hung Speech API did.
+            async for _ in connection:
+                pass
 
-        server = await asyncio.start_server(never, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
-        stalled = OpenAITTSService(
-            api_key="sk-test",
-            base_url=f"http://127.0.0.1:{port}/v1",
-            http_client=DefaultAsyncHttpxClient(timeout=Timeout(0.2)),
-            stop_frame_timeout_s=0.1,
-            max_consecutive_zero_audio_contexts=1,
-        )
-        backup = FakeTTS()
-        group = FailoverTTS([("openai/gpt-4o-mini-tts", stalled), ("b/2", backup)])
-        async with server:
+        async with serve(never, "127.0.0.1", 0) as server:
+            port = next(iter(server.sockets)).getsockname()[1]
+            stalled = OpenAIRealtimeTTSService(
+                api_key="sk-test",
+                base_url=f"ws://127.0.0.1:{port}",
+                stop_frame_timeout_s=0.1,
+                max_consecutive_zero_audio_contexts=1,
+            )
+            backup = FakeTTS()
+            group = FailoverTTS([("openai/realtime", stalled), ("b/2", backup)])
             await run_test(
                 group,
-                frames_to_send=[TTSSpeakFrame("Welcome."), SleepFrame(sleep=0.3)],
+                frames_to_send=[TTSSpeakFrame("Welcome."), SleepFrame(sleep=0.5)],
             )
         assert backup.spoken == ["Welcome."]
 
@@ -443,7 +442,7 @@ class TestBuild:
         ]
         assert [tts.label(s) for s in tts.services] == [
             "deepgram/aura-2-helena-en",
-            "openai/tts-1",
+            "openai/gpt-realtime-2.1-mini",
         ]
 
     def test_a_tts_with_a_backup_is_written_off_on_one_silent_reply(self) -> None:
@@ -475,8 +474,8 @@ class TestBuild:
             creds("sk-test"),
         )
         assert alone._max_consecutive_zero_audio_contexts == 3
-        # A request OpenAI never answers gives up in seconds, not 600s.
-        assert alone._client.timeout.read == 10.0
+        # A reply OpenAI never answers is closed in seconds, not left open.
+        assert alone._stop_frame_timeout_s == 10.0
 
     def test_assemblyai_entry_resolves_its_model_from_its_own_language(
         self,

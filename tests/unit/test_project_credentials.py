@@ -183,7 +183,7 @@ class TestCredentialsReachTheServices:
         [
             ("deepgram", "pipecat.services.deepgram.tts", "DeepgramTTSService"),
             ("elevenlabs", "pipecat.services.elevenlabs.tts", "ElevenLabsTTSService"),
-            ("openai", "pipecat.services.openai.tts", "OpenAITTSService"),
+            ("openai", "pipecat.services.openai.tts", "OpenAIRealtimeTTSService"),
             ("cartesia", "pipecat.services.cartesia.tts", "CartesiaTTSService"),
             ("xai", "pipecat.services.xai.tts", "XAIHttpTTSService"),
         ],
