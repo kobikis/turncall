@@ -19,7 +19,8 @@ WhatsApp, and SMS/chat. `CLAUDE.md` is the long reference; read the section for 
 
 ```sh
 uv sync --locked --extra dev      # install (CI's way); or: pip install -e ".[dev]"
-# in the factory's sandbox, see docs/agents/run-recipe.md (Boot) instead
+# in the factory's sandbox: the deps are already in /home/agent/venv; set it up as
+# CLAUDE.md's "Key Commands" says (never uv sync into .venv there)
 make lint                         # ruff check src/ tests/
 make format                       # ruff fix + format
 make typecheck                    # mypy
