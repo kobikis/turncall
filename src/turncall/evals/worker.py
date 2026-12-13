@@ -149,6 +149,10 @@ async def run_worker() -> None:
             await janitor
         await close_redis()
         await close_database()
+        # Borrowed by a Deepgram judge transcriber (#502).
+        from turncall.adapters.aiohttp_client import close_aiohttp_session
+
+        await close_aiohttp_session()
         logger.info("eval_worker_stopped")
 
 

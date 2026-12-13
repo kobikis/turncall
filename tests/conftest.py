@@ -15,8 +15,15 @@ os.environ["TURNCALL_NO_DOTENV"] = "1"
 
 from fastapi.testclient import TestClient
 
+from tests.native_deps import skip_without_daily
 from turncall.app import create_app
 from turncall.config.settings import Settings
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    if item.get_closest_marker("needs_daily"):
+        skip_without_daily()
+
 
 # A webhook subscription, a number's server_url or an agent's api_key cannot
 # be written without CREDENTIAL_ENCRYPTION_KEY (#338), so every test gets one.

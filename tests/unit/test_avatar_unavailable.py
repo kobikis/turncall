@@ -248,6 +248,7 @@ def heygen_refuses(monkeypatch):
     monkeypatch.setattr(LiveAvatarApi, "new_session", refuse)
 
 
+@pytest.mark.needs_daily
 class TestARefusedSessionCarriesOnAsVoice:
     async def test_heygen(self, heygen_refuses) -> None:
         service, _ = _avatar("heygen")
@@ -350,6 +351,7 @@ async def _during(room_play: Any, frames: list[Any], service: Any) -> Any:
     return down
 
 
+@pytest.mark.needs_daily
 class TestAnAvatarThatShows:
     async def test_speaks_the_reply_and_records_nothing(self, heygen_session) -> None:
         service, _ = _avatar("heygen", join_timeout=1.0, stall_timeout=1.0)
@@ -372,6 +374,7 @@ class TestAnAvatarThatShows:
         assert log.avatar == []
 
 
+@pytest.mark.needs_daily
 class TestAnAvatarThatStops:
     async def test_its_video_stalling_ends_it_and_the_call_goes_on_as_voice(
         self, heygen_session
@@ -426,6 +429,7 @@ class TestAnAvatarThatStops:
         assert log.avatar == [{"provider": "heygen", "reason": "session_refused"}]
 
 
+@pytest.mark.needs_daily
 class TestNoneInAnEval:
     async def test_a_refused_session_records_nothing(self, heygen_refuses) -> None:
         from turncall.orchestrator.avatar import AvatarUnavailability

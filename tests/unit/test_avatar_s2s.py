@@ -25,15 +25,19 @@ from pipecat.services.llm_service import LLMService
 from pipecat.tests.utils import SleepFrame, run_test
 from pipecat.transports.base_output import BOT_VAD_STOP_SECS
 
-from tests.conftest import creds
-from turncall.domain.models import AgentConfig
-from turncall.orchestrator import pipeline_factory
-from turncall.orchestrator.ambience import SpeechBeforeAmbience
-from turncall.orchestrator.avatar_watch import (
+from tests.native_deps import skip_without_daily
+
+skip_without_daily(module=True)
+
+from tests.conftest import creds  # noqa: E402
+from turncall.domain.models import AgentConfig  # noqa: E402
+from turncall.orchestrator import pipeline_factory  # noqa: E402
+from turncall.orchestrator.ambience import SpeechBeforeAmbience  # noqa: E402
+from turncall.orchestrator.avatar_watch import (  # noqa: E402
     WatchedHeyGenVideoService,
     WatchedTavusVideoService,
 )
-from turncall.orchestrator.pipeline_factory import CallContext
+from turncall.orchestrator.pipeline_factory import CallContext  # noqa: E402
 
 pytestmark = pytest.mark.unit
 

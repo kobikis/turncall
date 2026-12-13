@@ -106,6 +106,98 @@ def test_text_matches_takes_one_regex_or_several() -> None:
     assert scenario.turns[1].expect[0].text_matches == ["bye", "!$"]
 
 
+def test_allow_continue_makes_the_judge_rule_on_the_reply() -> None:
+    """pipecat 1.17: `allow_continue: false` has the judge rule on this reply
+    rather than wait for more of it; unset leaves it to the judge (#501)."""
+    scenario = _script(
+        {
+            "turns": [
+                {
+                    "user": "What are your hours?",
+                    "expect": [
+                        {
+                            "event": "llm_response",
+                            "eval": "states the opening hours",
+                            "allow_continue": False,
+                        },
+                        {"event": "llm_response", "eval": "offers more help"},
+                    ],
+                }
+            ]
+        }
+    )
+    ruled, left = scenario.turns[0].expect
+    assert ruled.allow_continue is False
+    assert left.allow_continue is None
+
+
+def test_a_metrics_expectation_names_the_kind_and_the_processor() -> None:
+    """pipecat 1.17: `metrics` waits for a report of what the agent measured
+    (#501); `metric:` and `processor:` narrow it, `check_from` looks back."""
+    scenario = _script(
+        {
+            "turns": [
+                {
+                    "user": "What is the capital of Germany?",
+                    "expect": [
+                        {"event": "llm_response", "text_contains": "Berlin"},
+                        {
+                            "event": "metrics",
+                            "metric": "ttfb",
+                            "processor": "LLM",
+                            "check_from": "turn_start",
+                        },
+                        {"event": "metrics"},
+                    ],
+                }
+            ]
+        }
+    )
+    _, narrowed, bare = scenario.turns[0].expect
+    assert narrowed.event == "metrics"
+    assert narrowed.metric == "ttfb"
+    assert narrowed.processor == "LLM"
+    assert narrowed.check_from == "turn_start"
+    assert (bare.metric, bare.processor) == (None, None)
+
+
+def test_a_metric_key_belongs_to_the_metrics_event_only() -> None:
+    """Off a `metrics` expectation pipecat refuses `metric:` rather than drop it."""
+    from turncall.evals.scenario import ScenarioError
+
+    with pytest.raises(ScenarioError, match="metric"):
+        _script(
+            {
+                "turns": [
+                    {
+                        "user": "hi",
+                        "expect": [{"event": "llm_response", "metric": "ttfb"}],
+                    }
+                ]
+            }
+        )
+
+
+def test_server_message_is_read_by_the_content_checks() -> None:
+    """pipecat 1.17: `server_message` is a message of the bot's own making,
+    its data as text, so the content checks apply (#501)."""
+    scenario = _script(
+        {
+            "turns": [
+                {
+                    "user": "What is the capital of Germany?",
+                    "expect": [
+                        {"event": "server_message", "text_contains": '"done": true'}
+                    ],
+                }
+            ]
+        }
+    )
+    expectation = scenario.turns[0].expect[0]
+    assert expectation.event == "server_message"
+    assert expectation.text_contains == '"done": true'
+
+
 def test_a_bare_delay_needs_no_event() -> None:
     """A `send_after` with only a delay is a plain wait from the previous send."""
     scenario = _script(

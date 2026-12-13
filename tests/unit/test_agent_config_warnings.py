@@ -156,7 +156,7 @@ class TestTheUnreadableMarkupCheck:
     def test_no_pronunciations_is_never_warned_about(self) -> None:
         """Absence is not a problem to report — on any provider."""
         for provider in ("openai", "deepgram", "elevenlabs", "cartesia"):
-            assert not _warnings_for(provider=provider, voice="v")
+            assert not _warnings_for(provider=provider, voice="alloy")
 
 
 class TestTheChannel:

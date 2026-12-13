@@ -15,6 +15,7 @@ from typing import Any
 
 from turncall.evals import scenario as scenario_mod
 from turncall.evals.build import worker_build
+from turncall.evals.transcription import provider_of
 
 
 def harness_config(parsed: Any = None) -> dict[str, Any]:
@@ -66,6 +67,9 @@ def harness_config(parsed: Any = None) -> dict[str, Any]:
         # differently. A snapshot without them cannot explain a flip (#72).
         "user_speech": getattr(parsed, "user_speech", None),
         "bot_transcription": getattr(parsed, "transcriber", None),
+        # The block above says how it was built; this says by whom, in the
+        # name a scenario or `EVAL_BOT_TRANSCRIPTION_PROVIDER` wrote (#502).
+        "bot_transcription_provider": provider_of(getattr(parsed, "transcriber", None)),
         "schema_version": scenario_mod.SCHEMA_VERSION,
         # Which code actually executed this, and whether it was the code on
         # disk. A worker started before the feature a scenario depends on

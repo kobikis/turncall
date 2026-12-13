@@ -15,7 +15,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from turncall.domain.enums import EvalModelProvider
+from turncall.domain.enums import EvalModelProvider, EvalTranscriptionProvider
 
 # The developer's .env, read unless TURNCALL_NO_DOTENV=1: the test suite sets
 # it, for itself and every process it starts, so a local run sees what CI sees.
@@ -497,6 +497,10 @@ class EvalSettings(BaseSettings):
     simulator_provider: EvalModelProvider | None = None
     simulator_model: str | None = None
     simulator_temperature: float | None = None
+    # Who transcribes the agent's audio for the judge in an audio run (#502),
+    # by the same narrowest-wins rule: a scenario's `judge.transcription`, then
+    # this, then Moonshine. `deepgram` needs no model on the worker pod.
+    bot_transcription_provider: EvalTranscriptionProvider | None = None
 
     @field_validator("simulator_provider")
     @classmethod

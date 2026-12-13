@@ -30,6 +30,7 @@ from uuid import uuid4
 
 import pytest
 from tests.accepted import accepted
+from tests.gpt_live_models import GPT_LIVE_MODELS, openai_live_s2s
 
 from turncall.config.settings import Settings
 from turncall.domain.enums import EvalKind, EvalModality
@@ -37,6 +38,7 @@ from turncall.evals import scenario as scenario_mod
 from turncall.evals.harness import run_iteration
 from turncall.evals.runner import ResolvedTarget
 from turncall.orchestrator import delegation_events
+from turncall.services.llm_models import resolve_llm_model
 from turncall.services.tool_mocks import ToolMocks
 
 pytestmark = [pytest.mark.live, pytest.mark.asyncio]
@@ -166,14 +168,20 @@ async def test_a_mocked_tool_and_end_call_are_delegated(
     ].items(), outcomes
 
 
+@GPT_LIVE_MODELS
 async def test_client_mode_delegates_a_mocked_tool_to_the_agents_llm(
-    session_factory: Any, outcomes: list[dict[str, Any]]
+    session_factory: Any,
+    outcomes: list[dict[str, Any]],
+    built_live_models: list[str],
+    live_model: str | None,
+    expected_model: str,
 ) -> None:
     """No delegation block: tools make it client mode, the agent's own llm.
 
     Asserted on the mocks rather than a `function_call` expectation: the
     delegate runs in its own worker, outside the pipeline the harness
     observes. The answer is what gpt-live-1 relays back from the delegate.
+    Run on the default, gpt-live-1.1, and on a named gpt-live-1 (#500).
     """
     if not os.environ.get("OPENAI_API_KEY"):
         pytest.skip("needs OPENAI_API_KEY")
@@ -181,7 +189,7 @@ async def test_client_mode_delegates_a_mocked_tool_to_the_agents_llm(
         "pipeline_mode": "s2s",
         "system_prompt": "You are the receptionist at Luigi's restaurant.",
         "first_message": "Thanks for calling Luigi's, how can I help?",
-        "s2s": {"provider": "openai_live"},
+        "s2s": openai_live_s2s(live_model),
         "tools": [
             {
                 "name": "check_hours",
@@ -234,6 +242,7 @@ async def test_client_mode_delegates_a_mocked_tool_to_the_agents_llm(
         agent_errors=agent_errors,
     )
 
+    assert set(built_live_models) == {expected_model}, built_live_models
     called = [c["tool_name"] for c in mocks.calls]
     assert called and set(called) == {"check_hours"}, (called, agent_errors)
     assert not mocks.refused
@@ -310,8 +319,10 @@ async def test_a_client_delegate_with_a_rejected_key_fails_over(
         agent_errors=agent_errors,
     )
 
+    # The primary is the house model, whichever that is now (#458).
+    primary = resolve_llm_model("openai", "")
     assert any(
-        "llm failed over from openai/gpt-4o-mini to openai/gpt-4.1-mini" in e
+        f"llm failed over from openai/{primary} to openai/gpt-4.1-mini" in e
         for e in agent_errors
     ), agent_errors
     assert [c["tool_name"] for c in mocks.calls] == ["check_hours"], agent_errors

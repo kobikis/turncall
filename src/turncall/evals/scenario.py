@@ -80,11 +80,17 @@ DEFAULT_USER_SPEECH = {"service": "kokoro", "voice": "af_heart"}
 # one, so a run asking for audio has to bring a default or every audio scenario
 # is unrunnable. Moonshine is pipecat's own default and runs locally — no key,
 # no per-run cost, and no transcript leaving the box, which is the same
-# property the local judge has (see ADR-0018 on the Ollama default).
+# property the local judge has (see ADR-0018 on the Ollama default). The
+# platform may name another (`EVAL_BOT_TRANSCRIPTION_PROVIDER`, #502).
 DEFAULT_BOT_TRANSCRIPTION = {"service": "moonshine"}
 
 
-def with_modality(definition: dict[str, Any], modality: EvalModality) -> dict[str, Any]:
+def with_modality(
+    definition: dict[str, Any],
+    modality: EvalModality,
+    *,
+    bot_transcription: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """The definition with the run's modality applied as the default.
 
     Pipecat splits `user.modality` and `judge.modality` independently — four
@@ -97,6 +103,11 @@ def with_modality(definition: dict[str, Any], modality: EvalModality) -> dict[st
     transcribe the bot's (no default at all — pipecat raises). The missing one
     is filled here rather than demanded of every scenario, because `modality:
     audio` on the run is the whole interface this exposes.
+
+    `bot_transcription` is the platform's block, used in place of Moonshine
+    when the scenario names none (#502); either way, for an audio judge, a
+    typed `provider:` block is compiled to what pipecat builds
+    (`evals.transcription`).
     """
     merged = copy.deepcopy(definition)
     for block in ("user", "judge"):
@@ -118,7 +129,17 @@ def with_modality(definition: dict[str, Any], modality: EvalModality) -> dict[st
         and judge.get("modality") == EvalModality.AUDIO.value
         and judge.get("transcription") is None
     ):
-        judge["transcription"] = dict(DEFAULT_BOT_TRANSCRIPTION)
+        judge["transcription"] = dict(bot_transcription or DEFAULT_BOT_TRANSCRIPTION)
+    # Only an audio judge reads the block: a text run of a definition holding
+    # one nothing builds ran before #502 and still runs.
+    if (
+        isinstance(judge, dict)
+        and judge.get("modality") == EvalModality.AUDIO.value
+        and isinstance(judge.get("transcription"), dict)
+    ):
+        from turncall.evals.transcription import compile_block
+
+        judge["transcription"] = compile_block(judge["transcription"])
     return merged
 
 
@@ -234,6 +255,12 @@ def _asserts_something(expectation: Any) -> bool:
     about behaviour, and pipecat forbids combining it with the content checks.
     """
     if getattr(expectation, "absent", False):
+        return True
+    # A `metrics` expectation (pipecat 1.17) waits for a report of what the
+    # agent's processors measured, and fails when none arrives: a provider that
+    # never answered measured nothing, where it still emits an empty
+    # `llm_response`. That is a claim about the agent, so it counts (#501).
+    if getattr(expectation, "event", None) == "metrics":
         return True
     return any(
         getattr(expectation, field, None) is not None for field in _ASSERTING_FIELDS

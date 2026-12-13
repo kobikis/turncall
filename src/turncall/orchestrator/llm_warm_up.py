@@ -12,7 +12,7 @@ and a greeting plus the caller's first sentence is often longer than that.
 
 Opt-in because it is a paid request on every call that speaks: the system
 prompt's tokens once more, and one output token. OpenAI-compatible services
-only (openai, openrouter, custom_openai, ollama, xai); on any other the flag is
+only (openai, openrouter, custom_openai, ollama, xai, deepgram); on any other the flag is
 logged and ignored.
 """
 
@@ -36,18 +36,28 @@ async def warm_up(llm: Any) -> None:
     prompt = getattr(settings, "system_instruction", None)
     if not isinstance(prompt, str) or not prompt:
         prompt = "You are a helpful assistant."
+    # A service whose endpoint takes no `max_completion_tokens` says what to
+    # send instead (Deepgram's `/v1/think`, #571).
+    own_request = getattr(llm, "warm_up_request", None)
+    request = (
+        own_request(prompt)
+        if own_request is not None
+        else {
+            "model": settings.model,
+            "messages": [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": "Hi"},
+            ],
+            "max_completion_tokens": 1,
+        }
+    )
     try:
-        await asyncio.wait_for(
-            client.chat.completions.create(
-                model=settings.model,
-                messages=[
-                    {"role": "system", "content": prompt},
-                    {"role": "user", "content": "Hi"},
-                ],
-                max_completion_tokens=1,
-            ),
-            _TIMEOUT_SECONDS,
+        response = await asyncio.wait_for(
+            client.chat.completions.create(**request), _TIMEOUT_SECONDS
         )
+        # A streamed response is warm once its headers are in: let go of it.
+        if request.get("stream"):
+            await response.close()
     except Exception as exc:  # the connection is warm either way
         logger.debug("llm_warm_up_failed: {error}", error=exc)
 

@@ -201,3 +201,69 @@ class TestEveryProviderIsWiredEndToEnd:
 def test_an_unknown_provider_is_still_refused() -> None:
     with pytest.raises(ValidationError):
         AgentConfigSchema.model_validate({"stt": {"provider": "assembly"}})
+
+
+MANUAL_MODEL = "assemblyai-stt-3-7-realtime-agent"
+
+
+class TestManualTurnsAreAnOptInThroughTheModel:
+    """#569: pipecat 1.18's manual turn mode runs on one model only. Naming it
+    is the whole opt-in; the cheap defaults are built as before."""
+
+    def test_the_3_7_model_builds_manual(self) -> None:
+        service = _build(model=MANUAL_MODEL)
+        assert service._settings.mode == "manual"
+        assert service._manual_mode is True
+        assert _query(service)["mode"] == ["manual"]
+
+    @pytest.mark.parametrize(
+        "stt",
+        [
+            {},
+            {"language": "es"},
+            {"model": "universal-streaming-english"},
+            {"model": "universal-streaming-multilingual"},
+            {"model": "universal-3-5-pro"},
+        ],
+    )
+    def test_every_other_model_is_built_as_before(self, stt) -> None:
+        service = _build(**stt)
+        assert service._manual_mode is False
+        assert service._vad_force_turn_endpoint is True
+        assert service._settings.mode is None
+        assert "mode" not in _query(service)
+
+    def test_the_default_models_still_have_vad_force_the_turn_end(self) -> None:
+        service = _build()
+        assert service._settings.end_of_turn_confidence_threshold == 1.0
+        assert service._settings.min_turn_silence == 160
+
+    def test_an_explicit_mode_wins(self) -> None:
+        service = _build(model=MANUAL_MODEL, extra={"mode": "min_latency"})
+        assert service._manual_mode is False
+        assert _query(service)["mode"] == ["min_latency"]
+
+    def test_an_explicit_manual_on_another_model_is_pipecats_error(self) -> None:
+        """TurnCall does not second-guess an explicit mode."""
+        with pytest.raises(ValueError, match="manual"):
+            _build(extra={"mode": "manual"})
+
+    def test_speaker_labels_keep_pipecats_own_choice(self) -> None:
+        """pipecat refuses an explicit manual beside speaker labels; the
+        automatic choice must not turn that into a failed call."""
+        service = _build(model=MANUAL_MODEL, extra={"speaker_labels": True})
+        assert service._manual_mode is False
+
+    def test_a_failover_group_builds_each_member_by_its_own_model(self) -> None:
+        from turncall.orchestrator.pipeline_factory import _create_stt_stage
+
+        config = AgentConfig(
+            stt=STTConfig(
+                provider="assemblyai",
+                failover=[STTConfig(provider="assemblyai", model=MANUAL_MODEL)],
+            )
+        )
+        group = _create_stt_stage(config, creds(assemblyai="k"), sample_rate=8000)
+        default, manual = group.services
+        assert default._manual_mode is False
+        assert manual._manual_mode is True

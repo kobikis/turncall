@@ -384,7 +384,7 @@ class CallSession:
         """Record an error that ends the pipeline, so the call is finalized as
         failed with the reason on its event log (ADR-0008)."""
         processor = frame.processor
-        noted = f"{processor}: {readable_error(frame.error)}"
+        noted = f"{processor}: {frame_error(frame)}"
         if (
             noted not in self.pipeline_errors
             and len(self.pipeline_errors) < _MAX_PIPELINE_ERRORS
@@ -410,16 +410,20 @@ class CallSession:
             return
         if not (frame.fatal or (processor is not None and not processor.is_usable)):
             return
-        error = readable_error(frame.error)
         provider = provider_of(processor)
         if provider and frame.category in _KEY_REFUSED:
             # A key that is there but wrong (a missing one never gets this far).
-            error = f"The {provider} API key was rejected: {error}"
+            error = (
+                f"The {provider} API key was rejected: {readable_error(frame.error)}"
+            )
             await self._record_error(
                 str(processor), error, provider=provider, key_rejected=True
             )
             return
-        await self._record_error(str(processor), error)
+        # The vendor, whatever the stage is called (a TurnCall subclass's
+        # name, `HandoffGeminiLive#0`), so a console can say whose it is (#520).
+        named = {"provider": provider} if provider else {}
+        await self._record_error(str(processor), frame_error(frame), **named)
 
     def _watch_failover(self) -> None:
         """Record each provider failover (#222, #223): a `provider.failover`
@@ -509,13 +513,26 @@ class CallSession:
             # consecutive silences, not silences per call.
             self._idle_strikes = 0
 
+        @aggregator.event_handler("on_user_waiting")  # type: ignore[misc]
+        async def _on_waiting(*_args: object) -> None:
+            # User waiting (#505): quiet while an async tool the caller waits
+            # on runs, or a gpt-live-1 delegation (#506). pipecat times it on
+            # its own timer, armed only with `wait_reassurance` on, whose LLM
+            # extension answers it; it is never a strike, since
+            # `on_user_turn_idle` does not fire then.
+            logger.info("user_waiting", call_id=str(self.call_id))
+
         @aggregator.event_handler("on_user_turn_idle")  # type: ignore[misc]
         async def _on_idle(*_args: object) -> None:
             live = self._live_service()
             if live is not None and live.delegating:
                 # gpt-live-1 went quiet to wait for its delegate, and the
                 # caller with it; pipecat holds the timer for a function call
-                # in this pipeline only. The relayed answer re-arms it (#257).
+                # in this pipeline or background work it announces (1.17), and
+                # a delegation announces none (test_delegation_idle_hold.py).
+                # The relayed answer re-arms it (#257). Not reached with a
+                # reassuring delegate: its delegations are announced, so the
+                # silence is user waiting instead (#506).
                 logger.info("user_idle_while_delegating", call_id=str(self.call_id))
                 return
             self._idle_strikes += 1
@@ -742,6 +759,22 @@ def provider_of(processor: object) -> str | None:
 def readable_error(error: object) -> str:
     """An error as the call's event log keeps it: the reason, not the request."""
     return _REQUEST_HEADERS.sub("", str(error))[:500]
+
+
+def frame_error(frame: ErrorFrame) -> str:
+    """What an `ErrorFrame` says, with the provider's reason when pipecat
+    wrapped it (#520).
+
+    pipecat's message can be its own sentence, with the provider's on the
+    exception: Gemini Live gives up with "Max consecutive failures (3)
+    reached", Gemini's 1008 close reason (the model it cannot find) only on
+    `frame.exception`. Both, then, unless the message already says it.
+    """
+    error = str(frame.error)
+    reason = str(frame.exception or "")
+    if reason and reason not in error:
+        error = f"{error}: {reason}"
+    return readable_error(error)
 
 
 async def log_call_event(

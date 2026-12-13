@@ -55,6 +55,9 @@ class ToolExecutionStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     TIMED_OUT = "timed_out"
+    # Stopped while it ran: the model cancelled it (#504), the caller talked
+    # over a sync one, or the call ended first.
+    CANCELLED = "cancelled"
 
 
 class ToolExecutionMode(StrEnum):
@@ -132,6 +135,9 @@ class CallEventType(StrEnum):
     DELEGATION_COMPLETED = "delegation.completed"
     # Why a call's Avatar did not show (#402). Stored, never dispatched.
     AVATAR_UNAVAILABLE = "avatar.unavailable"
+    # Why a call's noise suppression did not filter (#573). Stored, never
+    # dispatched.
+    NOISE_SUPPRESSION_UNAVAILABLE = "noise_suppression.unavailable"
 
     # Tools
     TOOL_CALLED = "tool.called"
@@ -193,6 +199,19 @@ class CallEventType(StrEnum):
     PLAYBACK_UNMUTED = "playback.unmuted"
     RECORDING_PAUSED = "recording.paused"
     RECORDING_RESUMED = "recording.resumed"
+
+
+class NoiseSuppressionUnavailableReason(StrEnum):
+    """Why a call's noise suppression did not filter:
+    `noise_suppression.unavailable`'s `reason` (#573). A closed set, read by
+    consoles. The call carries on with the caller's audio unfiltered."""
+
+    # The transport's rate is one the filter does not run at: not built.
+    UNSUPPORTED_RATE = "unsupported_rate"
+    # RNNoise could not start (library or model missing): audio passes through.
+    ENGINE_UNAVAILABLE = "engine_unavailable"
+    # The filter raised on a chunk: audio passes through from then on.
+    FILTER_FAILED = "filter_failed"
 
 
 class AvatarUnavailableReason(StrEnum):
@@ -373,6 +392,17 @@ class EvalModelProvider(StrEnum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     JEV = "jev"
+
+
+class EvalTranscriptionProvider(StrEnum):
+    """Who transcribes the agent's audio for the judge in an audio eval (#502).
+
+    `evals.transcription.PROVIDERS` maps each to what pipecat builds; the set
+    is the allowlist, as for the judge. `moonshine` is the default and local.
+    """
+
+    MOONSHINE = "moonshine"
+    DEEPGRAM = "deepgram"
 
 
 class EvalToolPolicy(StrEnum):

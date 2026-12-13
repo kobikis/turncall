@@ -25,6 +25,7 @@ from loguru import logger
 from tests.harness.app import HARNESS_AGENT
 from tests.harness.stubs import Script, ToolCall, install_stub_providers, tone
 from tests.harness.webrtc_mic import RATE, Mic
+from turncall.services import drain
 
 GREETING = "Hello from the demo."
 GOODBYE = "Goodbye then."
@@ -100,6 +101,9 @@ async def test_a_demo_call_runs_and_ends_with_no_platform(
                 "front-desk": {
                     **HARNESS_AGENT,
                     "first_message": GREETING,
+                    # #573: noise suppression is on; the demo must run it (or,
+                    # with no engine, pass the audio through) and still end.
+                    "noise_suppression": {"enabled": True},
                     "tools": [
                         {
                             "name": "end_call",
@@ -153,6 +157,8 @@ async def test_a_demo_call_runs_and_ends_with_no_platform(
 
         # Spoken once the browser is connected, not into the void before it.
         await ear.wait_for(1)
+        # Counted for a graceful shutdown, as every call is (#493).
+        live_mid_call = drain.active_calls()
         mic.play(tone(400, RATE))
         await ear.wait_for(2)  # the goodbye, after end_call
 
@@ -168,6 +174,8 @@ async def test_a_demo_call_runs_and_ends_with_no_platform(
         logger.remove(sink)
 
     assert errors == []
+    assert live_mid_call == 1
+    assert drain.active_calls() == 0
 
 
 async def _until_idle(http: httpx.AsyncClient, timeout: float = 15) -> bool:

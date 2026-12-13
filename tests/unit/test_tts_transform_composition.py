@@ -38,12 +38,12 @@ def _tts_service_classes() -> list[type]:
     from pipecat.services.cartesia.tts import CartesiaTTSService
     from pipecat.services.deepgram.tts import DeepgramTTSService
     from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
-    from pipecat.services.openai.tts import OpenAITTSService
+    from pipecat.services.openai.tts import OpenAIRealtimeTTSService
 
     return [
         DeepgramTTSService,
         ElevenLabsTTSService,
-        OpenAITTSService,
+        OpenAIRealtimeTTSService,
         CartesiaTTSService,
     ]
 
@@ -105,18 +105,22 @@ def _tts_constructions() -> list[ast.Call]:
     """Every `<Something>TTSService(...)` built inside _create_tts_service.
 
     Remaining blind spot, for whoever extends this in #134: a branch that
-    constructs through a *variable* (`cls = OpenAITTSService; cls(...)`) is
+    constructs through a *variable* (`cls = OpenAIRealtimeTTSService; cls(...)`) is
     invisible to any name match. Nothing in this module does that, and the
     `len(calls) >= 4` floor catches it only if the total moves.
     """
     tree = ast.parse(_FACTORY.read_text())
-    fn = next(
+    # A provider's own helper (OpenAI's, #555) builds its service outside the
+    # branch; the guard follows it there.
+    fns = [
         n
         for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef) and n.name == "_create_tts_service"
-    )
+        if isinstance(n, ast.FunctionDef)
+        and n.name in {"_create_tts_service", "_openai_realtime_tts"}
+    ]
     return [
         c
+        for fn in fns
         for c in ast.walk(fn)
         if isinstance(c, ast.Call)
         and (_called_name(c.func) or "").endswith("TTSService")

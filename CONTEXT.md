@@ -211,8 +211,8 @@ them — Twilio paces audio in hard realtime, so a late frame becomes a gap, the
 resumes. Caused by event-loop jitter (blocking I/O or CPU work on the loop), not
 by the resampler. The mechanism behind a recovering mid-word [[soft cut]].
 
-**The three timeouts**:
-Three unrelated durations, all of which someone will call "the silence timeout".
+**The four timeouts**:
+Four unrelated durations, all of which someone will call "the silence timeout".
 Name which one is meant.
 - **Turn silence** (`silence_timeout_ms`, 800ms): how much quiet ends the
   caller's sentence. Tuning this changes how eagerly the agent replies. It is
@@ -220,21 +220,36 @@ Name which one is meant.
   model decides the turn and VAD drops to its own 0.2s, because the two waits
   run in series rather than together. On a Deepgram Flux agent it is not read
   at all: Flux decides the turn (`eot_threshold`/`eot_timeout_ms`), and VAD
-  stays at 0.2s deciding nothing.
+  stays at 0.2s deciding nothing — unless its `stt.flux_turns` is
+  `smart_turn`, which makes it Smart Turn's case.
 - **User idle** (`user_idle_timeout_ms`, 10s): how long the caller may stay
   quiet *after the agent has finished speaking* before the idle guard reacts —
-  first the [[idle nudge]], then [[customer_silent]]. `0` disables it.
+  first the [[idle nudge]], then [[customer_silent]]. `0` disables it. Only
+  while nothing the caller is waiting on is still running; otherwise the
+  silence is user waiting.
+- **User waiting** (`wait_reassurance.interval_secs`): how long the caller may
+  stay quiet after the agent's turn *while work they are waiting on is still
+  running* — an async tool, a gpt-live-1 delegation — before the agent offers a
+  [[wait reassurance]]. Never a strike toward [[customer_silent]]: the caller
+  is quiet because the agent is busy.
 - **Pipeline idle** (300s, Pipecat's own): how long the whole pipeline may see
   no activity before the runner gives up. Not configurable per agent, and
   reached only when something is already wrong.
-_Avoid_: "silence timeout" unqualified, and "idle timeout" for the first of the
-three.
+_Avoid_: "silence timeout" unqualified, "idle timeout" for the first of the
+four, and "idle" for a caller who is waiting on the agent.
 
 **Idle nudge**:
-What the agent says on the first [[user idle|the three timeouts]] expiry —
+What the agent says on the first [[user idle|the four timeouts]] expiry —
 "Are you still there?". Cascade speaks `idle_message` verbatim through TTS; S2S
 has no TTS stage, so the model is asked to check in and phrases it itself. One
 nudge only: the second consecutive silence ends the call.
+
+**Wait reassurance**:
+What the agent may say when [[user waiting|the four timeouts]] expires — one short
+line in its own words ("Still pulling that up"), shaped by what the caller asked
+for. The model may also choose to say nothing. Opt-in per agent. Unlike the
+[[idle nudge]], it asks nothing of the caller and never leads to ending the call.
+_Avoid_: "filler" (pipecat's word for a fixed phrase said while a tool starts).
 
 **customer_silent**:
 The [[ended_reason]] for a call the idle guard gave up on — the caller stopped
@@ -246,7 +261,7 @@ pauses, answers, then pauses again starts over.
 **Empty user turn**:
 A caller turn that VAD opened and closed with **no transcript** behind it — a
 cough, a door, a word the STT could not resolve. A turn *outcome*, deliberately
-not a fourth entry in [[the three timeouts]]: nothing here is a duration, and
+not an entry in [[the four timeouts]]: nothing here is a duration, and
 the confusion this glossary exists to prevent is the one between durations.
 Two cases, and they are answered differently because the conversation is in a
 different state:
@@ -255,10 +270,10 @@ different state:
   the caller to repeat. On by default.
 - **Idle** — the agent had finished and was waiting. Unanswered by default:
   replying to what may have been a passing truck is intrusive, and the
-  conversation is not stuck. [[User idle|the three timeouts]] already covers
+  conversation is not stuck. [[User idle|the four timeouts]] already covers
   the case where it *is*.
 _Avoid_: "empty turn" for a turn the caller genuinely stayed silent through —
-that is [[user idle|the three timeouts]], and nothing opened a turn at all.
+that is [[user idle|the four timeouts]], and nothing opened a turn at all.
 
 ## Ambience
 
@@ -295,6 +310,21 @@ transport's output, and the frames the transport passes on are already mixed.
 Transcripts and post-call analysis read text, so they are identical to an agent
 without ambience.
 
+## Noise suppression
+
+**Noise suppression**:
+RNNoise run over the caller's audio before STT, VAD or a realtime model hears
+it, so background noise is taken out of what the agent listens to. The inbound
+mirror of [[ambience]]: ambience shapes what the caller hears, noise
+suppression shapes what the agent hears. Off unless an agent asks for it, on
+every voice transport, cascade and S2S alike, and never in an eval. It is never
+a reason for a call to fail: where it cannot filter, the caller's audio passes
+through unfiltered and the call's event log says why
+(`noise_suppression.unavailable`).
+_Avoid_: "noise cancellation" — that names active cancellation at the source
+(headsets, Krisp-style products); this is a filter on a recording of the line,
+and the word promises more than it does.
+
 ## Telephony
 
 **Carrier**:
@@ -304,6 +334,40 @@ the number's `provider` column, exposed by the API as `carrier`.
 _Avoid_: "provider" for this (a [[provider]] is an STT/LLM/TTS backend), "telephony
 provider", "transport" (the media path a call's audio takes — a carrier's media
 stream, WebRTC, WhatsApp).
+
+**Voice edge**:
+Where a voice call arrives: a [[carrier]]'s inbound webhook and media stream,
+WebRTC's `/connect`, WhatsApp voice's webhook, the website demo. An edge verifies
+its request, reads its protocol, answers in its own format and supplies a factory
+for its transport; it [[open a call|opens]] and [[run a call|runs]] its calls
+through the call module and does none of their steps itself (#487, ADR-0034).
+_Avoid_: "entry point" for this (the media stream's shared entry point is one part
+of the carriers' edges), "transport" (the media path the edge builds).
+
+**Open a call** (an **opened call**):
+Turning what an edge resolved — the number or request, the project, call-init's
+answer or the stored agent — into a call that exists: its agent through
+[[agent acceptance]], a live-call slot admitted, the call row written (an
+[[inline agent]]'s raw config, no agent id) and `call.initializing` +
+`call.started` recorded (`services/call_opening.open_call`). It answers an
+**opened call** — the call id, project, [[accepted agent]], the row's metadata and
+the edge's own handles — or a **call refusal** (over the live-call limit, no usable
+agent, an [[agent refusal]]) the edge turns into its reply, with nothing of the call
+left behind. An outbound dial is opened by its own path (suppression, limits, the
+carrier dial) but writes its row the same way.
+_Avoid_: "admit" for the whole (admitting is taking the live-call slot, one step
+of opening), "accept" (that is [[agent acceptance]], another step), "start" (the
+pipeline starts when the call is run), "create a call" (writing the row is one step).
+
+**Run a call**:
+What happens to an opened call once its media is there
+(`orchestrator/call_runner.run_call`): counted for the drain, its live-call slot
+held and freed however it ends, its MCP servers connected and closed, the
+[[ambience]] mixer built and handed to the edge's transport, the call context
+built, the pipeline built and started. A carrier opens a call in one request and
+runs it in another, when its media stream connects; WebRTC and WhatsApp voice
+open and run it in one.
+_Avoid_: "start a call" for the whole (starting the pipeline is its last step).
 
 **Campaign**:
 A set of outbound calls one agent places to a list of targets, paced and retried by
@@ -604,6 +668,16 @@ messages (redacted on every read while the session is live, rewritten once it en
 logs and spans (#314; regular expressions rather than Presidio, so only the types with a
 fixed shape). See ADR-0024.
 _Avoid_: "masking" (reads as display-only), "anonymization" (a stronger legal claim).
+
+**Withholding** (vs **redaction**):
+Keeping an entity the caller spoke (a card number, an SSN) from the agent: it is
+replaced in the caller's transcript before the context, the LLM vendor, tool arguments
+or anything stored sees it, so the agent never had the value. Opt-in per agent, for the
+entity types it names. Cascade only: an S2S agent sends the caller's audio itself to
+its vendor. [[Redaction]] protects what leaves the call; withholding protects what the
+agent hears. A withheld value reads `<ENTITY_TYPE>`, as a redacted one does. See
+ADR-0035.
+_Avoid_: "masking", "caller-side redaction".
 
 **Retention policy**:
 How long a project keeps recordings, transcripts and events, set separately for each, in

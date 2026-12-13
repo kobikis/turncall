@@ -1,4 +1,5 @@
-"""Deepgram Flux against Nova-3 + Smart Turn, measured (#204).
+"""Deepgram Flux against Nova-3 + Smart Turn, measured (#204) — and Flux
+following Smart Turn, its turns pipeline-driven (#503).
 
 Flux's case is latency: it decides end-of-turn itself, where a Nova-3 agent
 waits for VAD and then Smart Turn. Whether that is faster on TurnCall's own
@@ -15,6 +16,10 @@ produces the record is the real one.
 waits, LLM and TTS included. Both are reported (p50, and how many turns lacked a
 `turn_end_ms` — one released before VAD's 0.2s window closed has none) whether
 the assertion holds or not.
+
+With `stt.flux_turns: smart_turn` (#503) Flux only transcribes: VAD and Smart
+Turn end the turn and each VAD stop asks Flux to finalize, so every turn is
+released after VAD's window and carries a `turn_end_ms`.
 
 Needs DEEPGRAM_API_KEY (both STTs, and the agent's TTS) and OPENAI_API_KEY (the
 agent's LLM). The first run downloads Kokoro and Moonshine (`~/.cache/pipecat`).
@@ -89,7 +94,8 @@ async def _converse(stt: dict, session_factory: Any) -> Any:
         "llm": {"provider": "openai", "model": "gpt-4o-mini"},
         "stt": stt,
         "tts": {"provider": "deepgram"},
-        # Nova's baseline is the default: Smart Turn on. Ignored on Flux.
+        # Nova's baseline is the default: Smart Turn on. On Flux it is read
+        # only with `stt.flux_turns: smart_turn` (#503).
         "smart_turn_detection": True,
     }
     parsed = scenario_mod.parse(
@@ -153,3 +159,17 @@ async def test_flux_ends_the_turn_sooner_than_nova3_with_smart_turn(
         "Flux did not answer sooner than Nova-3 + Smart Turn on this scenario: "
         f"nova={nova} flux={flux}. #204's latency claim does not hold here."
     )
+
+
+async def test_flux_following_smart_turn_completes_a_conversation(
+    openai_key: str, deepgram_key: str, session_factory: Any, recorded: list
+) -> None:
+    """Pipeline-driven Flux (#503): transcribed by Flux, each turn ended by
+    Smart Turn and finalized on VAD's stop, answered, and measured from the
+    caller's silence. Reported beside the turn handling Flux owns."""
+    result = await _converse({**_FLUX, "flux_turns": "smart_turn"}, session_factory)
+
+    assert result.passed, [str(f) for f in result.failures]
+    assert len(recorded) == len(_SCENARIO["turns"]), recorded
+    assert all("turn_end_ms" in t for t in recorded), recorded
+    logger.info("flux_smart_turn_turns {turns}", turns=recorded)

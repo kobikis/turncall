@@ -4,7 +4,7 @@ Production voice agent platform. API-only backend for real-time AI voice agents 
 
 ## Stack
 
-- **Runtime**: Python 3.12, FastAPI, Pipecat 1.16
+- **Runtime**: Python 3.12, FastAPI, Pipecat 1.18
 - **Database**: PostgreSQL (asyncpg + SQLAlchemy async + Alembic)
 - **Cache**: Redis
 - **Telephony**: Twilio Voice + Media Streams (WebSocket) · Telnyx Call Control + media streaming (WebSocket)
@@ -15,7 +15,7 @@ Production voice agent platform. API-only backend for real-time AI voice agents 
 - **STT**: Deepgram Nova-3 (streaming, the `nova-3-general` default) · OpenAI Whisper · ElevenLabs Scribe · Cartesia Ink · AssemblyAI Universal-Streaming · xAI (`grok-voice-transcribe-2.0`)
 - **LLM**: OpenAI GPT-4o-mini · Anthropic Claude (Sonnet, Haiku, Opus) · Ollama (local models) · Google Gemini · OpenRouter (multi-model + fallback routing) · xAI Grok · Any OpenAI-compatible endpoint
 - **S2S**: OpenAI Realtime · Gemini Live · Amazon Nova Sonic · Grok Voice · Eleven Realtime (native audio-in/audio-out)
-- **TTS**: Deepgram Aura-2 · OpenAI TTS-1 · ElevenLabs Flash v2.5 · Cartesia Sonic-3.6 · xAI voices
+- **TTS**: Deepgram Aura-2 · OpenAI Realtime TTS · ElevenLabs Flash v2.5 · Cartesia Sonic-3.6 · xAI voices
 - **VAD**: Silero (barge-in / interruption handling)
 - **Turn Detection**: Smart Turn V3 (ML-based, local ONNX)
 - **Voicemail**: Pipecat VoicemailDetector (1.12: one processor over an `LLMClassifier`) with retry backoff
@@ -41,9 +41,9 @@ src/turncall/
   config/          # Settings (env vars via pydantic-settings + dotenv)
   domain/          # Enums, immutable models, call + session state machines
   events/          # Webhook delivery, server events, signing
-  orchestrator/    # Pipecat pipeline: serializer, factory, session, tools, VAD, smart turn
+  orchestrator/    # Pipecat pipeline: serializer, factory, call runner, session, tools, VAD, smart turn
   campaigns/       # Campaign worker: dialler pass, process entrypoint, wake-up list
-  services/        # Call control, SMS/chat orchestration, WhatsApp chat, LLM text completion, template rendering, document ingestion, retrieval, weighted routing, post-call analysis
+  services/        # Call opening, call control, SMS/chat orchestration, WhatsApp chat, LLM text completion, template rendering, document ingestion, retrieval, weighted routing, post-call analysis
   storage/         # SQLAlchemy models, repositories, database/redis
   adapters/        # Object storage (local filesystem, S3)
   webhooks/        # Twilio handlers (voice + SMS), WhatsApp handlers (voice + text), media stream WS
@@ -61,6 +61,18 @@ make migrate          # alembic upgrade head (runs in docker; make docker-up fir
 make docker-up        # Postgres + Redis + TurnCall API + LocalStack
 make load-test        # concurrent calls per pod on stub providers (#200; docs/guides/capacity.mdx)
 turncall-demo         # the website demo: agents from a file over WebRTC, no DB/Redis (docs/guides/website-demo.mdx)
+```
+
+**In the software factory's sandbox** (you're in it if `/home/agent/venv` exists), every
+dependency is already installed in `/home/agent/venv`, the Run Recipe's Warm step. Use that venv:
+don't `uv sync` into `.venv`, because that tries to fetch the spaCy model from GitHub, which the
+sandbox can't reach. Set it up once per sandbox (seconds: it installs only turncall itself):
+
+```bash
+export UV_PROJECT_ENVIRONMENT=/home/agent/venv PATH="/home/agent/venv/bin:$PATH"
+uv sync --frozen --extra dev --no-build --no-install-package en-core-web-sm --no-install-package coremltools --no-install-package docopt
+uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-deps /opt/wheels/en_core_web_sm-3.8.0-py3-none-any.whl
+pytest tests/unit -q             # integration tests also need Postgres + Redis: docs/agents/run-recipe.md, ## Test
 ```
 
 ## Environment Variables
@@ -112,7 +124,7 @@ turncall-demo         # the website demo: agents from a file over WebRTC, no DB/
 | `API_KEY_HASH_SECRET` | Prod | Pepper for the HMAC-SHA256 hashing of API keys — a DB leak alone can't brute-force keys without it. **Set a strong value once and don't rotate** (rotating invalidates peppered keys; pre-pepper keys keep working via dual-read + upgrade-on-use). Default `change-me-in-production` gives no real protection until set. Also keys each call's **media token** (an HMAC of the call id under its own label) — what a carrier's media stream must present before a pipeline is built on it; rotating it refuses the stream of any call answered under the old value and not yet streaming |
 | `EVAL_TTS_CACHE_DIR` | No | Where the caller's synthesized turns are cached in audio runs (default `./storage/eval-tts-cache`). Pipecat's own default lives under `$HOME`, which a container loses on recreate — every repeat run would then re-synthesize every caller turn. Mount it |
 | `EVAL_MAX_CONCURRENT_RUNS` | No | Scenario-iterations the eval worker runs at once (default `4`). The worker runs the bot pipeline **and** the harness — which itself runs a persona LLM, a TTS, an STT and the judge — so in audio mode one run is roughly double a real call's service load in one event loop. A starting point, not a measurement. `EVAL_MAX_RUN_DURATION_SECONDS` (default `900`) is the janitor's cutoff for reclaiming a run a crashed worker left claimed, as `errored`; `EVAL_MAX_QUEUED_SECONDS` (`3600`) is the same cutoff for a run **nothing ever claimed** — the API committed the row then died before the queue push — and is longer, because waiting behind a backlog is normal where running for 15 minutes is not. `EVAL_JANITOR_INTERVAL_SECONDS` (`60`) bounds the sweep. One request's paid LLM work has **two** axes and needs both: `EVAL_MAX_ITERATIONS` (`50`) per run, and `EVAL_MAX_SCENARIOS_PER_REQUEST` (`50`) on a `tag`'s fan-out — a tag matching more than that is refused naming the count, never truncated, because a batch that ran 50 of 200 scenarios reports a verdict for a suite that never ran. See `adr/0018` |
-| `EVAL_JUDGE_PROVIDER` | No | What decides every verdict, set once for the platform (#119) — one of `ollama` (pipecat's own, the default when nothing is set), `openai`, `anthropic`, `jev` (#141: TypeSafe's classifier — a few hundred ms per verdict with a *calibrated* probability, judge-only, needs `TYPESAFE_API_KEY` + the `evals-jev` extra, and supplies no prose so the **explainer** comes from this same setting). With `EVAL_JUDGE_MODEL` (that provider's own default when empty) and `EVAL_JUDGE_TEMPERATURE` (unset by default — a verdict that varies run to run is not a verdict; dropped entirely for Anthropic and the OpenAI reasoning families, as on the call path). `EVAL_SIMULATOR_PROVIDER` / `_MODEL` / `_TEMPERATURE` are the same three for the LLM that plays the caller in a simulation. A **scenario's** own `judge:`/`simulator:` block wins, taken whole; a `judge` on a **run** request is a 422, since a run is what it was queued as |
+| `EVAL_JUDGE_PROVIDER` | No | What decides every verdict, set once for the platform (#119) — one of `ollama` (pipecat's own, the default when nothing is set), `openai`, `anthropic`, `jev` (#141: TypeSafe's classifier — a few hundred ms per verdict with a *calibrated* probability, judge-only, needs `TYPESAFE_API_KEY` + the `evals-jev` extra, and supplies no prose so the **explainer** comes from this same setting). With `EVAL_JUDGE_MODEL` (that provider's own default when empty) and `EVAL_JUDGE_TEMPERATURE` (unset by default — a verdict that varies run to run is not a verdict; dropped entirely for Anthropic and the OpenAI reasoning families, as on the call path). `EVAL_SIMULATOR_PROVIDER` / `_MODEL` / `_TEMPERATURE` are the same three for the LLM that plays the caller in a simulation. A **scenario's** own `judge:`/`simulator:` block wins, taken whole; a `judge` on a **run** request is a 422, since a run is what it was queued as. `EVAL_BOT_TRANSCRIPTION_PROVIDER` (#502): who transcribes the agent's audio for the judge in an audio run, `moonshine` (local, the default) or `deepgram` (the `deepgram` account, no model on the worker); a scenario's `judge.transcription` wins, taken whole |
 | `AUDIT_LOG_RETENTION_DAYS` | No | Days audit log entries are kept (#317, ADR-0024), 1-36500; unset or empty (default) = for good. The operator's, never a project's: an admin key can't shorten the trail of its own changes. Swept hourly on every API replica (`SKIP LOCKED`: replicas share the work) |
 | `PROJECT_PURGE_RETENTION_DAYS` | No | Days a soft-deleted project (ADR-0011) is kept before the hourly purge job hard-deletes it (cascade). Default `30`; `0` disables |
 | `TYPESAFE_API_KEY` | No | Jev, for a `jev` eval judge (#141). A fallback: a project's `typesafe` credential wins (ADR-0020). Evals only — no live call contacts this vendor, which is why the dependency is the optional `evals-jev` extra rather than a base one. Neither the key nor the extra is checked at scenario create: both are properties of a *deployment* and a stored scenario outlives the one it was written against, so the **run** fails, naming which of the two is missing |
@@ -125,10 +137,10 @@ turncall-demo         # the website demo: agents from a file over WebRTC, no DB/
 
 | Role | Providers |
 |------|-----------|
-| STT | `deepgram` (default, streaming), `openai`, `elevenlabs`, `cartesia` (Ink, streaming), `assemblyai` (Universal-Streaming, #203), `xai` (#394). `stt.model` empty = that provider's own default (`nova-3-general` / `gpt-transcribe` / `scribe_v1` / `ink-whisper` / `universal-streaming-english` / `grok-voice-transcribe-2.0`), resolved in the pipeline factory the way `_tts_model_voice` already does for TTS. It used to default to `nova-3-general` for **every** provider, which the other three answer 400 to — so that value is read as unset on them, since `model_dump()` persisted it into existing agents. `stt.keyterms` is one list of vocabulary hints — product names, SKUs, surnames — mapped to each provider's own spelling: `keyterm` on Cartesia, `keywords` on OpenAI, `keyterms` on ElevenLabs, `keyterms_prompt` on AssemblyAI, `keyterm` (repeated) on xAI, and on Deepgram **whichever the model takes** — `keyterm` for `nova-3*`/`flux*`, `keywords` for everything older. Deepgram 400s on the wrong one (`INVALID_QUERY_PARAMETER`) rather than ignoring it, so a hand-written `extra: {"keyterm": ...}` on a Nova-2 agent kills the call at connect; `keyterms` beats the same key in `extra` for that reason. Cartesia honors them on `ink-2*`/`ink-preview*` only and caps a connection at 100 terms / 1200 characters, truncating past that with a warning. AssemblyAI **refuses** a session carrying more than 100, so TurnCall keeps the first 100 with a warning. Blanks and duplicates are dropped at the API boundary. AssemblyAI's default is the $0.15/hr English model rather than pipecat's (Universal-3.5 Pro, three times that); it splits its models by language instead of taking one, so an agent whose `stt.language` is not English and names no model gets `universal-streaming-multilingual` (en/es/de/fr/pt/it) — the English model transcribes Spanish as English words, with no error. Pipecat reads only its declared settings onto AssemblyAI's URL, so `stt.extra` is promoted onto them by name (`domain`, `mode`, `voice_focus`…) and a key with no such setting is warned about. It runs in pipecat's turn mode: TurnCall's VAD and Smart Turn decide the turn. **xAI** (#394, `orchestrator/xai_stt.py`, on the `xai` account) refuses the whole connection over 100 keyterms or for one over 50 characters, so longer terms are dropped and the list capped at 100, each warned about. Keyterms and `stt.extra`'s `endpointing`/`interim_results`/`diarize`/`filler_words`/`vad_threshold`/`smart_turn`/`smart_turn_timeout` go onto pipecat's settings (1.16 added the last four and `keyterm`), `format`, which pipecat has no setting for, onto the URL by the subclass; anything else is warned about and dropped. It sends xAI's `finalize` when VAD hears the caller stop, as pipecat's Deepgram does (final 0.23 s after speech instead of 0.86 s, measured at 8 kHz). A wrong key is a handshake 400, read as `key_rejected` (`XAIKeyRefusal`). **Deepgram Flux** (#204) is a `flux-*` model on `deepgram` (`flux-general-en`, `flux-general-multi`; same account and key), served by pipecat's own Flux service on `/v2/listen`, and it **owns end-of-turn**: the user aggregator gets Flux's StartOfTurn/EndOfTurn (`ExternalUserTurnStrategies`, barge-in per `interruption_enabled`), Smart Turn is not built whatever `smart_turn_detection` says (it would wait again after Flux's verdict), and `silence_timeout_ms` is not read. VAD stays at pipecat's 0.2s deciding nothing — it is what the latency observer measures from, so without it a Flux call records no `metrics.turn`. Flux's own knobs (`eot_threshold`, `eot_timeout_ms`, `eager_eot_threshold`, `min_confidence`, `language_hints`) go in `stt.extra` and are set on their fields, since Flux sends no `extra`; any other key is logged and dropped. `eager_eot_threshold` also turns on the speculative reply (pipecat's `enable_eager_end_of_turn` + `EagerUserTurnStrategies`): the LLM answers Flux's EagerEndOfTurn and its own `SpeculationGate` holds the reply until EndOfTurn, a speculative tool call is withdrawn rather than run. `stt.language` is not sent (`-multi` auto-detects). `stt.failover` and `tts.failover` (#223) are the same failover for the speech roles: ordered backup STT/TTS configs, each validated and keyed exactly like `stt`/`tts` (an entry is a whole config — its `keyterms`/`pronunciations`/`language` are its own, never inherited), switched on an **unusable** error only, never switched back — and a stall counts: a TTS with a backup is written off after **one** reply that ends with no audio (pipecat's default is three), and an STT after **two** turns in a row where the caller spoke and waited 3s with nothing transcribed (pipecat reports no error for that at all); the last member of a group is never written off for either, since that would end the call. OpenAI TTS requests time out after 10s between chunks (the SDK's 600s held a hung-up call's session and live-call slot open), recorded as `provider.failover` with `role: stt|tts`. What "the call continues" means per role is a **replay** (`orchestrator/failover.py`): the STT backup is handed the caller's speech no member transcribed yet (audio since the last final transcript, bracketed by VAD frames sent *upstream* so a segmented backup — OpenAI, ElevenLabs — hears a whole segment and nothing downstream sees a new turn), and the TTS backup the reply being spoken, from its start (a reply half-said before the failure is said again in full). Both replay the **original** frames: the switcher passes a frame id out once and observers report one once, so neither the caller's audio nor the reply's bracket is delivered twice. Refused on S2S (422). An STT group cannot mix Deepgram Flux (`flux-*`) with other models (422): turn handling is chosen at build from the primary (#204), and a switch across that line would leave every turn on pipecat's 5s timeout. One rule (`deepgram_flux.mixes_flux`), applied by agent acceptance: at the API (422) and, for a call-init inline agent, which never passes the API's schema, at call-init, where the call is refused before it is answered (#481; the build no longer checks it) |
-| LLM | `llm.model` empty = the provider's house model (`gpt-5.4-mini` for openai — `gpt-4o-mini` until OpenAI deprecated it, 2026-10-30; an agent that named it keeps it until its retirement on 2027-01-14 (#458): until then the agent read carries `model_retiring` `{code, message, model, retires_on, replacement, field}` for `llm.model`, an `llm.failover` entry or `analysis.model` naming it, and the eval scenario read for a `judge`/`simulator`, typed or a raw block in `definition` (`evals/scenario.retiring_model_warnings`), derived per read; `EVAL_JUDGE_MODEL`/`EVAL_SIMULATOR_MODEL` naming it log `eval_model_retiring` at API and eval-worker startup; from the date `resolve_llm_model` (clock injected, `today=`) runs `gpt-5.4-mini` instead — the OpenAI eval judge too — logging `llm_model_retired from=gpt-4o-mini to=gpt-5.4-mini` once per process; never through a gateway (`base_url=`: `llm.base_url`, a judge's `endpoint`), which serves what it serves. `llm_models._RETIREMENTS` is the one table (provider, model → date, replacement) —, `claude-sonnet-5` for anthropic, `gemini-3.6-flash` for google, `grok-4.20-non-reasoning` for xai). `ollama`, `custom_openai`, `bedrock` and `openrouter` have none — the model *is* the deployment there — so an unnamed one is a 422 at create rather than a dead call. It used to default to `gpt-4o-mini` for **every** provider (Anthropic: `404 not_found_error`), and `model_dump()` persisted that into existing agents, so the value is read as unset off OpenAI. `openai` (default), `anthropic` (Claude), `google` (#205: Gemini, voice + text, on the `google` account Gemini Live already uses; tools on both routes — the text dialect sends `parametersJsonSchema` and hands the model's turn back verbatim, since Gemini 3 refuses a follow-up whose function call lost its `thoughtSignature`; **Gemini 3 is sent no temperature** — Google says it loops below its own 1.0, and 0.7 is TurnCall's default, not the agent's — while pre-3 models still get one; `llm.extra` merges into the generation config last on both routes, so it sets one anyway or a `thinkingConfig`; `base_url` is a 422; works as an `llm.failover` entry), `xai` (#393: Grok, pipecat's `pipecat.services.xai.llm` — never the deprecated `grok` module — voice + text, tools on both, works as an `llm.failover` entry and with `warm_up`; the text path always posts to `https://api.x.ai/v1`, so `base_url` is a 422 and a stored one is ignored; `reasoning_effort` rides on pipecat's own setting, `minimal` is a 422 and xAI's non-reasoning models reject any value; a wrong key is xAI's 400, read as `key_rejected` by `orchestrator/xai_errors.XAIKeyRefusal`. The `base_url` and `minimal` refusals are one rule, `orchestrator/xai_config.llm_refusal`, applied by agent acceptance: a 422 at the API, and a call-init inline agent or failover member breaking it is refused at call-init (#481)), `ollama` (local), `custom_openai` (any OpenAI-compatible endpoint), `openrouter` (multi-model + `fallback_models` routing, voice only), `bedrock` (AWS-hosted Anthropic/Meta/Mistral/Amazon models — a *gateway*, not a vendor; credentials come from the agent's `aws` block, and `llm.extra` passes through to `additionalModelRequestFields` for e.g. Anthropic extended thinking. See `adr/0016`). Sampling: `llm.temperature` (0–2, default 0.7) + `llm.max_tokens` (default 1024) apply on voice and chat/SMS; the voicemail classifier stays pinned at 0.1. **Claude is sent no temperature at all, on either route** — `anthropic` direct and `anthropic.*` models via `bedrock`. Current Claude models reject it (`400 "temperature is deprecated for this model"`), which made the service unusable and ended the call. The deprecation belongs to the model, so it travels with the model rather than the endpoint; the other vendors `bedrock` fronts (Meta, Mistral, Amazon) still get one. `llm.extra` is the way to set one on an older model that still accepts it — e.g. `"extra": {"temperature": 0.3}`. The Anthropic SDK dropped `temperature`/`top_k`/`top_p` from `messages.create()`, so TurnCall routes any key it won't take by name into `extra_body` (checked against the SDK's own signature). Passing one directly used to raise `TypeError` on the first LLM turn. **Claude caches its prompt** (#374): every `anthropic` LLM a call builds (failover members and an `openai_live` delegate included) sets pipecat's `enable_prompt_caching`, and the text path sends its system prompt as one `cache_control` block, at Anthropic's default 5-minute TTL with no per-agent setting (ADR-0028's addendum). `llm.reasoning_effort` (`minimal`\|`low`\|`medium`\|`high`, unset by default) sent via `extra_body` on voice + chat/SMS — OpenAI-family only (openai/openrouter/custom_openai; and `xai`, through pipecat's setting), for reasoning models (o-series/gpt-5); classifier forces it off. See `adr/0014`. **On `openai` the model decides what is sent** (`services/openai_models.chat_params`, voice and text, measured 2026-10-30): `max_completion_tokens` always (the gpt-5 family 400s `max_tokens`); no `reasoning_effort` to a model that does not reason (gpt-4o, gpt-4.1 400 it), no `minimal` but to gpt-5.0, and none beside function tools on gpt-5.4 and later (a voice call counts as having tools, since it can gain them mid-call); no `temperature` to a model that always reasons (o-series, gpt-5/-mini/-nano) or while an effort is sent. A dropped effort is logged `openai_param_dropped`, never a failed call; OpenAI-compatible endpoints get the config as is. A hosted `openai` or `openrouter` chat completion on a voice call with no response headers (they come with the first token) within `LLM_STALL_SECONDS` (5 s) is abandoned, logged `llm_request_stalled` and sent again, twice, the third attempt unbounded (`orchestrator/llm_stall.py`): measured 2026-10-31, one `gpt-5.4-mini` request in 10-20 gets no answer for 30 s+, from a laptop as from the container, and the same request sent again answers in under a second; calls c02c84fd and ebfa5e53 sat 16 s in silence on one. pipecat's own `retry_on_timeout` re-sends once, unbounded, logging at DEBUG, and ebfa5e53 still stalled with it. Not for a model that reasons first, whose first token may take longer: one sent a reasoning effort, or one that always reasons (`openai_models.always_reasons`: the o-series, gpt-5.0). On OpenRouter only when the model and every `fallback_models` entry are OpenAI's own (`openai/o3` read as `o3`), since OpenRouter may answer with any of them: another vendor's may reason first with no effort sent, and the stall was measured on OpenAI. Every LLM the voice path builds this way gets it — failover members, an `openai_live` client delegate, the voicemail classifier. The text path (`llm_text`) is not covered. `llm.warm_up` (default false) sends one 1-token completion with the system prompt on the call's own client as the caller's **first** turn starts (`orchestrator/llm_warm_up.py`) — not at call start, since the OpenAI client drops a connection idle for 5s; cascade voice, OpenAI-compatible services only, any other is logged and skipped. `llm.failover` (#222) is an ordered list of backup LLM configs, each validated and keyed like `llm` itself: when the active LLM reports an error that leaves it **unusable** (pipecat's verdict — 401/403/400/404), a voice call moves to the next and the turn that failed is replayed there, so the caller is answered; a recoverable error (429, 5xx, timeout) does not switch, and a failed service is never switched back to. Each switch is a `provider.failover` call event `{role, from, to, error}` and an entry in `failovers` on `call.ended` and the call read; in an eval it is among the iteration's `agent_errors`. Cascade voice, plus an `openai_live` **client delegate** (#246) — that delegate is an ordinary LLM, so it is built as the same group and records the same event; refused on every other S2S agent, responses mode included (422), ignored on chat/SMS. Tools and a handoff's prompt reach every member. OpenRouter's `fallback_models` is separate and unchanged |
-| TTS | `deepgram` (default), `openai`, `elevenlabs`, `cartesia` (Sonic-3.6, streaming, 60+ emotions), `xai` (#395: xAI's voices on the `xai` account, `voice` defaults to `eve`, at the transport's rate; pipecat's **HTTP** `XAIHttpTTSService` — its WebSocket one sends no `text.done` until the reply ends and xAI holds the audio for it, measured as half a second of speech then silence. xAI TTS has no model, so `tts.model` is not sent and the failover label names the voice. `speed` outside 0.7–1.5 is a 422, failover entries included, since xAI 400s it; the same rule (`orchestrator/xai_config.tts_refusal`), applied by agent acceptance, refuses a call-init inline agent at call-init (#481). A wrong key is **not** `key_rejected` here: pipecat's HTTP TTS reports xAI's refusal as an `ErrorFrame` with no exception, so there is nothing to classify — a backup in `tts.failover` is what keeps the call speaking (written off after one reply with no audio). `tts.extra`'s `optimize_streaming_latency`, `text_normalization` and `language` go onto the settings. No pronunciation markup: `pronunciations_unreadable`. Its `[laugh]`-style tags are stripped like any other stage direction). `tts.pronunciations` is one flat word→IPA map (`{"Metformin": "mɛtˈfɔɹmɪn"}`) — the outbound mirror of `stt.keyterms`: one spelling, each provider's own markup generated from it (Cartesia inline phonemes, ElevenLabs SSML `<phoneme>`, Deepgram inline object; OpenAI has none). Validation is **TurnCall's own**, at the API boundary: pipecat's IPA utilities normalize and tokenize but never reject, so `met-FOR-min` would be accepted, inserted into the markup and do nothing — it is a 422 naming the word. `/…/` and `[…]` are stripped and the value stored canonically, so two spellings are one config; blanks are dropped and an empty map equals absence. Whether the built voice can *read* the markup is decided at pipeline build, not at create — on ElevenLabs it takes a phoneme-capable model **and** `enable_ssml_parsing` — and is a **warning** naming the provider, never a refusal, since an agent's voice changes after its pronunciations are written. That flag is a constructor kwarg no `tts.extra` could reach, so the pipeline factory passes it, for exactly the agents that have pronunciations *and* a model pipecat lists in `ELEVENLABS_PHONEME_MODELS` — never for everyone, since SSML parsing changes how **all** of that agent's text is read (#147). The model stays the author's: a phoneme-incapable one is warned about, never downgraded — and the markup is **withheld** from it, because a `<phoneme>` tag reaching a service that is not parsing SSML is *spoken aloud* (measured on the WebSocket: 3.5-4.3x the audio), which is worse than the mispronunciation. One unusable word is spoken as written; it never silences the reply. Two things that cannot be refusals ride back as **`warnings` on the agent read** instead (#148, derived every read, never stored, the shape #95 set for eval scenarios): a "pronunciation" equal to its own spelling (`{"Metformin": "metformin"}` — legal IPA *notation*, so the 422 cannot see it, and it reaches the voice as real markup), and a voice that will not read the markup, which #147 knew at build and said only to a log. The transform is registered **last** (a later transform would eat the markup — markdown stripping and an SSML tag). Cartesia's inline tags (`<emotion value="…"/>`, `speed`, `volume`, `break`, `spell`), which a prompt may ask the model to write, reach only a Cartesia voice: every other TTS's stage-direction transform (`stage_direction_transform`) strips them (`voice_tags=False`), so a Deepgram backup does not read them aloud, and the transcript tap strips them too. Cascade only: an S2S agent has no TTS stage and is warned at build. `tts.failover`: see the STT row (#223). |
-| S2S | `openai` (Realtime API), `openai_live` (GPT-Live-1, full duplex; it calls **no tools itself** and hands them to a *delegate* — `s2s.delegation` `{mode, model, reasoning_effort, service_tier, instructions, timeout_seconds}`. `client` (#244, the **default** for an agent with static or MCP tools, or a `tool`-mode KB, and no block; none without tools) builds the agent's own `llm` the way cascade does and runs it in pipecat's `BackendLLMWorker` with the tools and TurnCall's handlers on it — the live service's context carries none; `timeout_seconds` (default 30) bounds each delegation, and the delegate's account joins `missing_keys`. Call control works in client mode too (#245): the worker is outside the call's pipeline, so `end_call`/`do_not_call` reach the call's `HangupAfterReply` directly (`register_tools(..., hangup_gate=)`) instead of pushing from the delegate's LLM, inside the same shielded record. One goodbye (#262): gpt-live-1 used to answer the caller's "bye" itself and then voice the delegate's goodbye too, since the delegate's transcript ends where its delegation began. So in client mode the delegation paragraph tells gpt-live-1 to leave the goodbye to the delegation (`GOODBYE_TO_THE_DELEGATE`, only with `end_call`), and the delegate's tool only *marks* the call as ending (`begin_ending`): the live service arms the gate as it relays the delegate's answer, once gpt-live-1 is quiet, so a filler it said meanwhile ("One moment") is not taken for the goodbye. It still answers a "bye" itself at times, so when what it said since the caller last spoke reads as a goodbye (English phrases, `delegation_events._FAREWELL`), the delegate's is dropped and the call ends after gpt-live-1's. And when both the caller and gpt-live-1 have said goodbye, nothing is in flight and no ending tool follows within `_UNENDED_GOODBYE_SECS` (4 s; a delegation in flight holds the wait and its end restarts it), the call ends itself after the reply playing, recorded as `call.ended` source `control`, reason `goodbye_without_end_call` (#413; only for an agent offering `end_call`, never in an eval). With nothing of the delegate's to relay — an empty or failed answer, whose pipecat stand-in sentence then goes as thinking rather than commentary — the call ends after the reply playing (`HangupArmFrame(current_reply=True)`). `model`/`reasoning_effort`/`service_tier` are a 422 in client mode. `responses` (#243) is an OpenAI-hosted Responses model whose function calls the live service runs with TurnCall's handlers in the call's pipeline, so `end_call`'s hangup gate works; `timeout_seconds` bounds each such call. gpt-live-1's instructions gain a generated paragraph naming every tool; `system_prompt` reaches both, `delegation.instructions` replaces the delegate's. `s2s.extra.backend_model` is read as responses mode with that model. 422: `delegation` on any other provider, responses without `model`, `handoff_to_agent` among its tools. It waits for speech, so its session opens on a trailing developer message — the `first_message`, or a greeting — which pipecat sends as commentary once the session starts, the API's way of asking it to speak first (#248, `s2s_opening_messages`). Gemini Live and Nova Sonic open on a trailing **user** message instead, the turn each answers (#381: Gemini's adapter hands the system instruction back as a message for an empty context, so the service seeded nothing to answer; Nova Sonic 2 answers only a context ending in a user message); Realtime opens on the empty context), `google` (Gemini Live, `gemini-3.8-live`; `voice` defaults to `Charon`; its tools are constructor `tools=`, never on the context: pipecat re-opens a session whose first context brings tools, +763 ms to a WebRTC greeting (#459). A handoff opens a new session (`orchestrator/gemini_live.HandoffGeminiLive`, #464): pipecat applies neither the target's prompt nor its `LLMSetToolsFrame` to an open session, and a resumed one keeps the instruction and tools it was opened with, so the switch frames' tools replace the constructor's — none stays none, through later rollovers — and the session is opened fresh, seeded from the cleared context, ~0.6 s), `aws` (Amazon Nova Sonic 2, `amazon.nova-2-sonic-v1:0`; `voice` defaults to `matthew`, `s2s.extra.endpointing_sensitivity` = `LOW`\|`MEDIUM`\|`HIGH`. Sessions roll over every ~6 min and credentials are re-resolved each time. See `adr/0016`), `xai` (Grok Voice, #386: pipecat's `xai` realtime module, never the deprecated `grok` one; `grok-voice-3.0` pinned rather than the `grok-voice-latest` alias, `voice` defaults to `eve`; its own `xai` account, project credential then `XAI_API_KEY`; audio is PCM at the transport's rate. xAI answers a wrong key's handshake with a 400, not a 401, so the service files that one as AUTHENTICATION and `error.raised` still carries `key_rejected`. Opens on the empty context like Realtime: pipecat answers Grok's first context with a `response.create`, and `tests/live/test_live_xai_realtime.py` checks that it greets. #387, `orchestrator/grok_voice.py`: `s2s.base_url` (message points to gateway mode on `openai`), `s2s.temperature` and `s2s.max_tokens` are a 422 — Grok's session has none — and, since a call-init inline agent skips the schema, the same rule, applied by agent acceptance, refuses it at call-init (#481); `s2s.extra`'s `reasoning`/`replace`/`resumption` are set onto the session by name in xAI's shape (a bad value is a 422 naming `s2s.extra.<key>`), any other key warned about and dropped; `pipecat_vad` is pipecat's manual mode, `turn_detection=None`), `elevenlabs` (Eleven Realtime, #465, `orchestrator/eleven_realtime.py` + `eleven_realtime_service.py`: pipecat's OpenAI Realtime service at `wss://api.elevenlabs.io/v1/convai/realtime`, key as `xi-api-key` from the `elevenlabs` account; `eleven_realtime_v1_mini` default (`_max` passes through), `voice` `brian`, PCM 24 kHz. What pipecat's `SessionProperties` cannot carry is added to every `session.update`: `temperature` (allowed here), `max_tokens` as `max_response_output_tokens`, `max_duration_seconds` = `max_call_duration_seconds` + 30 capped at 7,200 (ElevenLabs closes a session there, default 600; an agent above 7,200 is a 422), and `s2s.extra.language` as the transcription language (input is always transcribed; no model is sent). `s2s.extra.eagerness` (`low`\|`medium`\|`high`) is semantic VAD's, the only VAD it has; `pipecat_vad` turns it off; other `extra` keys warned and dropped. ElevenLabs accepts a wrong key's socket, then closes it with `4001`, which pipecat's receive loop only logs: the subclass turns any close into a permanent error, AUTHENTICATION for `4001`, and `vendor = "elevenlabs"` makes `provider_of` name it. `s2s.base_url` is a 422, and so is `openai` gateway mode at an `elevenlabs.io` host (it would send the OpenAI key there) — both, applied by agent acceptance, also refuse a call-init inline agent at call-init (#481). Appends ride `realtime_appends` as on `openai`/`xai`. It answers a `response.create` on an empty conversation with nothing, so it opens on a trailing **user** message like Gemini Live and Nova Sonic (#468, measured), and it writes its expressive tags into the reply's transcript (`[friendly] Hello`): `stage_directions.strip_voice_tags` drops a bracketed lowercase word or words from every assistant transcript (`[1]`, `[Your Name]` kept). `tests/live/test_live_elevenlabs_realtime.py` passes against ElevenLabs: the session (incl. `max_duration_seconds`) accepted, a wrong key's 4001, the greeting, Max calling a tool; the caller's speech is transcribed with no model sent. Mini called no tool in a real call or in replay with a 3,700-character prompt (KB, `end_call`), where Max called both every time: the guide says to use Max for any agent with tools. ElevenLabs takes the caller's first audio as the conversation starting and then refuses a voice or model in `session.update`, so `ElevenRealtime` drops input audio until its first `session.update` is sent (call a79c36a5). A key lacking the ElevenAgents (`convai_write`) permission gets the same 4001, so it too reads as `key_rejected`) — set `pipeline_mode: "s2s"`. Knowledge bases: `prompt` + `tool` on every provider, `auto` warned about and skipped (#254, see Knowledge Base). `stt.keyterms` (#455): on `openai` they are the session's input transcription `keywords`, transcribed by `gpt-transcribe` (pipecat's default `gpt-realtime-whisper` takes none; no keyterms = the default, unpinned), deduped keeping the first, a term holding `<`/`>`/a line break dropped (logged `openai_realtime_keywords_dropped`, and the agent read's `keyterms_unsendable_on_s2s`) since OpenAI refuses the whole session over one; OpenAI documents no count limit, so none is cut. Through a gateway (`s2s.base_url`) none are sent and no model pinned. There and on every other S2S provider the agent read warns `keyterms_ignored_on_s2s` and the build logs `keyterms_skipped`; one rule for both, `config_warnings.S2S_KEYTERM_PROVIDERS` + `realtime_keywords`. No `truncation` is sent, so a long Realtime call keeps the server's `auto` (oldest messages dropped as needed; `test_realtime_keywords.py` pins it). Sampling: `s2s.max_tokens` (both), `s2s.temperature` (google and elevenlabs only — Realtime GA rejects it with 422). `openai` accepts an optional `s2s.base_url` (`wss://`) to target an OpenAI-Realtime-compatible gateway (Vercel AI Gateway, LiteLLM) — routes models like `openai/gpt-realtime-2` over the same protocol (Grok Voice is the `xai` provider and Eleven Realtime the `elevenlabs` one, not gateways). SSRF-gated by `BYOM_ALLOWED_URL_PATTERNS`. `s2s.model`/`s2s.voice` default to OpenAI's (`gpt-realtime-2.1`/`alloy`) whatever the provider, so each non-OpenAI path swaps those sentinels for its own — and passes an explicitly chosen value through untouched, so a wrong one is reported by the provider rather than silently replaced |
+| STT | `deepgram` (default, streaming), `openai`, `elevenlabs`, `cartesia` (Ink, streaming), `assemblyai` (Universal-Streaming, #203), `xai` (#394). `stt.model` empty = that provider's own default (`nova-3-general` / `gpt-transcribe` / `scribe_v1` / `ink-whisper` / `universal-streaming-english` / `grok-voice-transcribe-2.0`), resolved in the pipeline factory the way `_tts_model_voice` already does for TTS. It used to default to `nova-3-general` for **every** provider, which the other three answer 400 to — so that value is read as unset on them, since `model_dump()` persisted it into existing agents. `stt.keyterms` is one list of vocabulary hints — product names, SKUs, surnames — mapped to each provider's own spelling: `keyterm` on Cartesia, `keywords` on OpenAI, `keyterms` on ElevenLabs, `keyterms_prompt` on AssemblyAI, `keyterm` (repeated) on xAI, and on Deepgram **whichever the model takes** — `keyterm` for `nova-3*`/`flux*`, `keywords` for everything older. Deepgram 400s on the wrong one (`INVALID_QUERY_PARAMETER`) rather than ignoring it, so a hand-written `extra: {"keyterm": ...}` on a Nova-2 agent kills the call at connect; `keyterms` beats the same key in `extra` for that reason. Cartesia honors them on `ink-2*`/`ink-preview*` only and caps a connection at 100 terms / 1200 characters, truncating past that with a warning. AssemblyAI **refuses** a session carrying more than 100, so TurnCall keeps the first 100 with a warning. Blanks and duplicates are dropped at the API boundary. AssemblyAI's default is the $0.15/hr English model rather than pipecat's (Universal-3.5 Pro, three times that); **manual turns are an opt-in through `stt.model`** (#569, ADR-0037): naming `assemblyai-stt-3-7-realtime-agent` (primary or an `stt.failover` member, each judged by its own model) makes the builder set pipecat's `mode: manual`, so AssemblyAI ends no turn and each VAD stop's `ForceEndpoint` yields one final for the caller's whole turn (a phone number read in groups stays one transcript); an explicit `stt.extra.mode` wins (pipecat's own error stands on a model it refuses), `speaker_labels` keep pipecat's choice, and the builder never asks for manual on a model outside pipecat's `MANUAL_MODE_MODEL_PREFIXES`. The 3.7 model is priced above the $0.15/hr defaults (AssemblyAI's price list is the figure to quote; none is recorded here); the defaults keep VAD-forced turn ends exactly as before; it splits its models by language instead of taking one, so an agent whose `stt.language` is not English and names no model gets `universal-streaming-multilingual` (en/es/de/fr/pt/it) — the English model transcribes Spanish as English words, with no error. Pipecat reads only its declared settings onto AssemblyAI's URL, so `stt.extra` is promoted onto them by name (`domain`, `mode`, `voice_focus`…) and a key with no such setting is warned about. It runs in pipecat's turn mode: TurnCall's VAD and Smart Turn decide the turn. **xAI** (#394, `orchestrator/xai_stt.py`, on the `xai` account) refuses the whole connection over 100 keyterms or for one over 50 characters, so longer terms are dropped and the list capped at 100, each warned about. Keyterms and `stt.extra`'s `endpointing`/`interim_results`/`diarize`/`filler_words`/`vad_threshold`/`smart_turn`/`smart_turn_timeout` go onto pipecat's settings (1.16 added the last four and `keyterm`), `format`, which pipecat has no setting for, onto the URL by the subclass; anything else is warned about and dropped. It sends xAI's `finalize` when VAD hears the caller stop, as pipecat's Deepgram does (final 0.23 s after speech instead of 0.86 s, measured at 8 kHz). A wrong key is a handshake 400, read as `key_rejected` (`XAIKeyRefusal`). **Deepgram Flux** (#204) is a `flux-*` model on `deepgram` (`flux-general-en`, `flux-general-multi`; same account and key), served by pipecat's own Flux service on `/v2/listen`. By default (`stt.flux_turns: "flux"`) it **owns end-of-turn**: the user aggregator gets Flux's StartOfTurn/EndOfTurn (`ExternalUserTurnStrategies`, barge-in per `interruption_enabled`), Smart Turn is not built whatever `smart_turn_detection` says (it would wait again after Flux's verdict), and `silence_timeout_ms` is not read. **`flux_turns: "smart_turn"`** (#503, opt-in per STT entry, so stored Flux agents are unchanged — `smart_turn_detection` defaults to true and every stored agent holds it, which is why it is not the switch) is pipeline-driven Flux (pipecat's `vad_force_turn_endpoint`): VAD starts the turn, Smart Turn ends it as on any STT, each VAD stop sends Flux `ForceEndTurn` so its final transcript comes at once — VAD's window is `PIPELINE_VAD_STOP_SECS` (0.5 s), not Smart Turn's 0.2, since at 0.2 Flux lost short utterances whole (call 1394fb27, replayed) — and `eot_threshold` is pinned at 1.0 (`PIPELINE_EOT_THRESHOLD`; one in `stt.extra` warned and replaced) so Flux ends no turn of its own; `eot_timeout_ms` still applies. `deepgram_flux.flux_turns_refusal` (an `AgentConfigSchema` validator at the API, a rule in agent acceptance, so a call-init inline agent is refused at call-init) refuses `smart_turn` on a non-Flux entry, without `smart_turn_detection: true`, and beside an `eager_eot_threshold` (pipecat raises on the pair), naming `stt.flux_turns` or `stt.failover[i].flux_turns`; the domain field is a `str` so an inline agent's unknown value is refused by the rule with a reason. Neither checks it on S2S, which builds no STT: there the agent read warns `flux_turns_ignored_on_s2s` and the build logs `flux_turns_skipped`, one rule (`config_warnings.flux_turns_on_s2s_warning`). Proven on the processors `create_pipeline` builds (`test_deepgram_flux.py`, Smart Turn's verdict stubbed) and live by `test_live_deepgram_flux.py` (not yet run: it needs a Deepgram key). On an owning Flux, VAD stays at pipecat's 0.2s deciding nothing — it is what the latency observer measures from, so without it a Flux call records no `metrics.turn`. Flux's own knobs (`eot_threshold`, `eot_timeout_ms`, `eager_eot_threshold`, `min_confidence`, `language_hints`) go in `stt.extra` and are set on their fields, since Flux sends no `extra`; any other key is logged and dropped. `eager_eot_threshold` also turns on the speculative reply (pipecat's `enable_eager_end_of_turn` + `EagerUserTurnStrategies`): the LLM answers Flux's EagerEndOfTurn and its own `SpeculationGate` holds the reply until EndOfTurn, a speculative tool call is withdrawn rather than run. `stt.language` is not sent (`-multi` auto-detects). `stt.failover` and `tts.failover` (#223) are the same failover for the speech roles: ordered backup STT/TTS configs, each validated and keyed exactly like `stt`/`tts` (an entry is a whole config — its `keyterms`/`pronunciations`/`language` are its own, never inherited), switched on an **unusable** error only, never switched back — and a stall counts: a TTS with a backup is written off after **one** reply that ends with no audio (pipecat's default is three; since 1.18 a request-based voice — xAI's — whose first audio is later than `stop_frame_timeout_s` is not that reply, pipecat holds its context open while the request runs, so a slow but working one is not written off — pinned by `test_tts_slow_first_audio.py`, #570. A WebSocket voice, Cartesia or ElevenLabs, has no request and still times out silent), and an STT after **two** turns in a row where the caller spoke and waited 3s with nothing transcribed (pipecat reports no error for that at all); the last member of a group is never written off for either, since that would end the call. OpenAI TTS (the Realtime service, #555) closes a reply whose audio is quiet for 10s (`stop_frame_timeout_s`; the Speech API client's 600s read timeout it replaces held a hung-up call's session and live-call slot open) with no audio, which counts as a silent reply for the write-off; recorded as `provider.failover` with `role: stt|tts`. What "the call continues" means per role is a **replay** (`orchestrator/failover.py`): the STT backup is handed the caller's speech no member transcribed yet (audio since the last final transcript, bracketed by VAD frames sent *upstream* so a segmented backup — OpenAI, ElevenLabs — hears a whole segment and nothing downstream sees a new turn), and the TTS backup every reply handed to the failed one and not yet played out, oldest first, each from its start (a reply half-said before the failure is said again in full). A voice may take the next reply while the last is still coming out (ElevenLabs synthesizes several at once since pipecat 1.17, as Cartesia did), so the group keeps them all, a reply's audio and stop counted to the oldest; and since the switcher never gates a member's downstream output, the audio a written-off voice had already made for a later reply is dropped (`FailoverTTS._silenced_frame`, by context id) rather than played beside the backup's (#499, `test_tts_failover_concurrent_contexts.py`). Both replay the **original** frames: the switcher passes a frame id out once and observers report one once, so neither the caller's audio nor the reply's bracket is delivered twice. Refused on S2S (422). An STT group cannot mix a Deepgram Flux model (`flux-*`) that owns the turn with members that do not (422): turn handling is chosen at build from the primary (#204), and a switch across that line would leave every turn on pipecat's 5s timeout. A Flux entry with `flux_turns: "smart_turn"` mixes freely (#503) and is built pipeline-driven. One rule (`deepgram_flux.mixes_flux`, an `AgentConfigSchema` validator beside `flux_turns_refusal`), applied by agent acceptance: at the API (422) and, for a call-init inline agent, which never passes the API's schema, at call-init, where the call is refused before it is answered (#481; the build no longer checks it) |
+| LLM | `llm.model` empty = the provider's house model (`gpt-5.4-mini` for openai — `gpt-4o-mini` until OpenAI deprecated it, 2026-10-30; an agent that named it keeps it until its retirement on 2027-01-14 (#458): until then the agent read carries `model_retiring` `{code, message, model, retires_on, replacement, field}` for `llm.model`, an `llm.failover` entry or `analysis.model` naming it, and the eval scenario read for a `judge`/`simulator`, typed or a raw block in `definition` (`evals/scenario.retiring_model_warnings`), derived per read; `EVAL_JUDGE_MODEL`/`EVAL_SIMULATOR_MODEL` naming it log `eval_model_retiring` at API and eval-worker startup; from the date `resolve_llm_model` (clock injected, `today=`) runs `gpt-5.4-mini` instead — the OpenAI eval judge too — logging `llm_model_retired from=gpt-4o-mini to=gpt-5.4-mini` once per process; never through a gateway (`base_url=`: `llm.base_url`, a judge's `endpoint`), which serves what it serves. `llm_models._RETIREMENTS` is the one table (provider, model → date, replacement) —, `claude-sonnet-5` for anthropic, `gemini-3.6-flash` for google, `grok-4.20-non-reasoning` for xai). `ollama`, `custom_openai`, `bedrock` and `openrouter` have none — the model *is* the deployment there — so an unnamed one is a 422 at create rather than a dead call. It used to default to `gpt-4o-mini` for **every** provider (Anthropic: `404 not_found_error`), and `model_dump()` persisted that into existing agents, so the value is read as unset off OpenAI. `openai` (default), `anthropic` (Claude), `google` (#205: Gemini, voice + text, on the `google` account Gemini Live already uses; tools on both routes — the text dialect sends `parametersJsonSchema` and hands the model's turn back verbatim, since Gemini 3 refuses a follow-up whose function call lost its `thoughtSignature`; **Gemini 3 is sent no temperature** — Google says it loops below its own 1.0, and 0.7 is TurnCall's default, not the agent's — while pre-3 models still get one; `llm.extra` merges into the generation config last on both routes, so it sets one anyway or a `thinkingConfig`; `base_url` is a 422; works as an `llm.failover` entry), `deepgram` (#571: Deepgram-hosted models on the `deepgram` account — voice through pipecat's `DeepgramLLMService` (`orchestrator/deepgram_llm.py`), text through the OpenAI-style dialect at the fixed `https://api.deepgram.com/v1/think` with `Authorization: Token <key>`, system messages never `developer`, no pipecat outside `orchestrator/`; house model `think-fast`; tools on both routes (every tool needs a description); works as an `llm.failover` member and with `warm_up` (which streams, since `/v1/think` takes no token cap). **`mip_opt_out: true` rides every request but `think-fast`'s**, voice, text, failover members and warm-up, not configurable (owner's decision, 2026-12-12): `think-fast` is always in Deepgram's Model Improvement Program and rejects the opt-out, so it is sent nothing — one rule, `deepgram_llm_config.mip_opt_out`, used by both routes. The agent read warns `model_improvement_program` for `llm.model` (an unset one runs `think-fast`) and each `llm.failover[i].model` resolving to it, derived per read. `max_tokens` is sent on neither route (no output limit; pipecat warns on every turn about one set); `reasoning_effort` is sent only when set; `base_url` is a 422, applied by agent acceptance (`deepgram_llm_config.llm_refusal`, so a call-init inline agent or failover member is refused at call-init). The stalled-request retry is unchanged: openai/openrouter only), `xai` (#393: Grok, pipecat's `pipecat.services.xai.llm` — never the deprecated `grok` module — voice + text, tools on both, works as an `llm.failover` entry and with `warm_up`; the text path always posts to `https://api.x.ai/v1`, so `base_url` is a 422 and a stored one is ignored; `reasoning_effort` rides on pipecat's own setting, `minimal` is a 422 and xAI's non-reasoning models reject any value; a wrong key is xAI's 400, read as `key_rejected` by `orchestrator/xai_errors.XAIKeyRefusal`. The `base_url` and `minimal` refusals are one rule, `orchestrator/xai_config.llm_refusal`, applied by agent acceptance: a 422 at the API, and a call-init inline agent or failover member breaking it is refused at call-init (#481)), `ollama` (local), `custom_openai` (any OpenAI-compatible endpoint), `openrouter` (multi-model + `fallback_models` routing, voice only), `bedrock` (AWS-hosted Anthropic/Meta/Mistral/Amazon models — a *gateway*, not a vendor; credentials come from the agent's `aws` block, and `llm.extra` passes through to `additionalModelRequestFields` for e.g. Anthropic extended thinking. See `adr/0016`). Sampling: `llm.temperature` (0–2, default 0.7) + `llm.max_tokens` (default 1024) apply on voice and chat/SMS; the voicemail classifier stays pinned at 0.1. **Claude is sent no temperature at all, on either route** — `anthropic` direct and `anthropic.*` models via `bedrock`. Current Claude models reject it (`400 "temperature is deprecated for this model"`), which made the service unusable and ended the call. The deprecation belongs to the model, so it travels with the model rather than the endpoint; the other vendors `bedrock` fronts (Meta, Mistral, Amazon) still get one. `llm.extra` is the way to set one on an older model that still accepts it — e.g. `"extra": {"temperature": 0.3}`. The Anthropic SDK dropped `temperature`/`top_k`/`top_p` from `messages.create()`, so TurnCall routes any key it won't take by name into `extra_body` (checked against the SDK's own signature). Passing one directly used to raise `TypeError` on the first LLM turn. **Claude caches its prompt** (#374): every `anthropic` LLM a call builds (failover members and an `openai_live` delegate included) sets pipecat's `enable_prompt_caching`, and the text path sends its system prompt as one `cache_control` block, at Anthropic's default 5-minute TTL with no per-agent setting (ADR-0028's addendum). `llm.reasoning_effort` (`minimal`\|`low`\|`medium`\|`high`, unset by default) sent via `extra_body` on voice + chat/SMS — OpenAI-family only (openai/openrouter/custom_openai; and `xai`, through pipecat's setting), for reasoning models (o-series/gpt-5); classifier forces it off. See `adr/0014`. **On `openai` the model decides what is sent** (`services/openai_models.chat_params`, voice and text, measured 2026-10-30): `max_completion_tokens` always (the gpt-5 family 400s `max_tokens`); no `reasoning_effort` to a model that does not reason (gpt-4o, gpt-4.1 400 it), no `minimal` but to gpt-5.0, and none beside function tools on gpt-5.4 and later (a voice call counts as having tools, since it can gain them mid-call); no `temperature` to a model that always reasons (o-series, gpt-5/-mini/-nano) or while an effort is sent. A dropped effort is logged `openai_param_dropped`, never a failed call; OpenAI-compatible endpoints get the config as is. A hosted `openai` or `openrouter` chat completion on a voice call with no response headers (they come with the first token) within `LLM_STALL_SECONDS` (5 s) is abandoned, logged `llm_request_stalled` and sent again, twice, the third attempt unbounded (`orchestrator/llm_stall.py`): measured 2026-10-31, one `gpt-5.4-mini` request in 10-20 gets no answer for 30 s+, from a laptop as from the container, and the same request sent again answers in under a second; calls c02c84fd and ebfa5e53 sat 16 s in silence on one. pipecat's own `retry_on_timeout` re-sends once, unbounded, logging at DEBUG, and ebfa5e53 still stalled with it. Not for a model that reasons first, whose first token may take longer: one sent a reasoning effort, or one that always reasons (`openai_models.always_reasons`: the o-series, gpt-5.0). On OpenRouter only when the model and every `fallback_models` entry are OpenAI's own (`openai/o3` read as `o3`), since OpenRouter may answer with any of them: another vendor's may reason first with no effort sent, and the stall was measured on OpenAI. Every LLM the voice path builds this way gets it — failover members, an `openai_live` client delegate, the voicemail classifier. The text path (`llm_text`) is not covered. `llm.warm_up` (default false) sends one 1-token completion with the system prompt on the call's own client as the caller's **first** turn starts (`orchestrator/llm_warm_up.py`) — not at call start, since the OpenAI client drops a connection idle for 5s; cascade voice, OpenAI-compatible services only, any other is logged and skipped. `llm.failover` (#222) is an ordered list of backup LLM configs, each validated and keyed like `llm` itself: when the active LLM reports an error that leaves it **unusable** (pipecat's verdict — 401/403/400/404), a voice call moves to the next and the turn that failed is replayed there, so the caller is answered; a recoverable error (429, 5xx, timeout) does not switch, and a failed service is never switched back to. Each switch is a `provider.failover` call event `{role, from, to, error}` and an entry in `failovers` on `call.ended` and the call read; in an eval it is among the iteration's `agent_errors`. Cascade voice, plus an `openai_live` **client delegate** (#246) — that delegate is an ordinary LLM, so it is built as the same group and records the same event; refused on every other S2S agent, responses mode included (422), ignored on chat/SMS. Tools and a handoff's prompt reach every member. OpenRouter's `fallback_models` is separate and unchanged |
+| TTS | `deepgram` (default), `openai` (#555: pipecat's `OpenAIRealtimeTTSService`, a Realtime WebSocket, since OpenAI shuts the Speech API — `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` — down on 2027-01-06; the provider name is unchanged, for the primary voice and every `tts.failover` member. Those three model names are read as unset, like a stale `stt.model` default, so pipecat's Realtime default (`gpt-realtime-2.1-mini`) runs; any other model passes through, and an agent naming none sends none. The voices are `services/openai_tts.SUPPORTED_VOICES`, the one list (alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin, cedar — pipecat validates none): any other (`fable`, `nova`, `onyx`) is read as unset and **`alloy` runs**, which is also sent explicitly when no voice is set, since pipecat's own default is `marin`. The agent read carries a `model_retiring` warning (the `llm_models._TTS_RETIREMENTS` sibling of the LLM table; shown until 2027-01-06, injected clock) for `tts.model` / `tts.failover[i].model` and a `tts_voice_unsupported` warning naming the field, the voice and `alloy`, the build logging the same sentence. `tts.extra`'s `instructions`, `speed` and `reasoning_effort` (pipecat's `minimal` unless set) go onto its settings, any other key warned about (`tts_extra_dropped`) and dropped. The Speech API client's 10 s read timeout is now `stop_frame_timeout_s=10`: a reply quiet that long closes with no audio, which TTS failover counts. A wrong key's 401 on the socket is classified AUTHENTICATION by pipecat, so `key_rejected` as before), `elevenlabs`, `cartesia` (Sonic-3.6, streaming, 60+ emotions), `xai` (#395: xAI's voices on the `xai` account, `voice` defaults to `eve`, at the transport's rate; pipecat's **HTTP** `XAIHttpTTSService` — its WebSocket one sends no `text.done` until the reply ends and xAI holds the audio for it, measured as half a second of speech then silence. xAI TTS has no model, so `tts.model` is not sent and the failover label names the voice. `speed` outside 0.7–1.5 is a 422, failover entries included, since xAI 400s it; the same rule (`orchestrator/xai_config.tts_refusal`), applied by agent acceptance, refuses a call-init inline agent at call-init (#481). A wrong key is **not** `key_rejected` here: pipecat's HTTP TTS reports xAI's refusal as an `ErrorFrame` with no exception, so there is nothing to classify — a backup in `tts.failover` is what keeps the call speaking (written off after one reply with no audio). `tts.extra`'s `optimize_streaming_latency`, `text_normalization` and `language` go onto the settings. No pronunciation markup: `pronunciations_unreadable`. Its `[laugh]`-style tags are stripped like any other stage direction). `tts.pronunciations` is one flat word→IPA map (`{"Metformin": "mɛtˈfɔɹmɪn"}`) — the outbound mirror of `stt.keyterms`: one spelling, each provider's own markup generated from it (Cartesia inline phonemes, ElevenLabs SSML `<phoneme>`, Deepgram inline object; OpenAI has none). Validation is **TurnCall's own**, at the API boundary: pipecat's IPA utilities normalize and tokenize but never reject, so `met-FOR-min` would be accepted, inserted into the markup and do nothing — it is a 422 naming the word. `/…/` and `[…]` are stripped and the value stored canonically, so two spellings are one config; blanks are dropped and an empty map equals absence. Whether the built voice can *read* the markup is decided at pipeline build, not at create — on ElevenLabs it takes a phoneme-capable model **and** `enable_ssml_parsing` — and is a **warning** naming the provider, never a refusal, since an agent's voice changes after its pronunciations are written. That flag is a constructor kwarg no `tts.extra` could reach, so the pipeline factory passes it, for exactly the agents that have pronunciations *and* a model pipecat lists in `ELEVENLABS_PHONEME_MODELS` — never for everyone, since SSML parsing changes how **all** of that agent's text is read (#147). The model stays the author's: a phoneme-incapable one is warned about, never downgraded — and the markup is **withheld** from it, because a `<phoneme>` tag reaching a service that is not parsing SSML is *spoken aloud* (measured on the WebSocket: 3.5-4.3x the audio), which is worse than the mispronunciation. One unusable word is spoken as written; it never silences the reply. Two things that cannot be refusals ride back as **`warnings` on the agent read** instead (#148, derived every read, never stored, the shape #95 set for eval scenarios): a "pronunciation" equal to its own spelling (`{"Metformin": "metformin"}` — legal IPA *notation*, so the 422 cannot see it, and it reaches the voice as real markup), and a voice that will not read the markup, which #147 knew at build and said only to a log. The transform is registered **last** (a later transform would eat the markup — markdown stripping and an SSML tag). Cartesia's inline tags (`<emotion value="…"/>`, `speed`, `volume`, `break`, `spell`), which a prompt may ask the model to write, reach only a Cartesia voice: every other TTS's stage-direction transform (`stage_direction_transform`) strips them (`voice_tags=False`), so a Deepgram backup does not read them aloud, and the transcript tap strips them too. Cascade only: an S2S agent has no TTS stage and is warned at build. `tts.failover`: see the STT row (#223). |
+| S2S | `openai` (Realtime API), `openai_live` (GPT-Live, full duplex: `gpt-live-1.1` when `s2s.model` is unset (#500), a named `gpt-live-1` kept; no standby, which OpenAI offers on WebRTC sessions only and pipecat connects over a WebSocket. It calls **no tools itself** and hands them to a *delegate* — `s2s.delegation` `{mode, model, reasoning_effort, service_tier, instructions, timeout_seconds}`. `client` (#244, the **default** for an agent with static or MCP tools, or a `tool`-mode KB, and no block; none without tools) builds the agent's own `llm` the way cascade does and runs it in pipecat's `BackendLLMWorker` with the tools and TurnCall's handlers on it — the live service's context carries none; `timeout_seconds` (default 30) bounds each delegation, and the delegate's account joins `missing_keys`. Call control works in client mode too (#245): the worker is outside the call's pipeline, so `end_call`/`do_not_call` reach the call's `HangupAfterReply` directly (`register_tools(..., hangup_gate=)`) instead of pushing from the delegate's LLM, inside the same shielded record. One goodbye (#262): gpt-live-1 used to answer the caller's "bye" itself and then voice the delegate's goodbye too, since the delegate's transcript ends where its delegation began. So in client mode the delegation paragraph tells gpt-live-1 to leave the goodbye to the delegation (`GOODBYE_TO_THE_DELEGATE`, only with `end_call`), and the delegate's tool only *marks* the call as ending (`begin_ending`): the live service arms the gate as it relays the delegate's answer, once gpt-live-1 is quiet, so a filler it said meanwhile ("One moment") is not taken for the goodbye. It still answers a "bye" itself at times, so when what it said since the caller last spoke reads as a goodbye (English phrases, `delegation_events._FAREWELL`), the delegate's is dropped and the call ends after gpt-live-1's. And when both the caller and gpt-live-1 have said goodbye, nothing is in flight and no ending tool follows within `_UNENDED_GOODBYE_SECS` (4 s; a delegation in flight holds the wait and its end restarts it), the call ends itself after the reply playing, recorded as `call.ended` source `control`, reason `goodbye_without_end_call` (#413; only for an agent offering `end_call`, never in an eval). With nothing of the delegate's to relay — an empty or failed answer, whose pipecat stand-in sentence then goes as thinking rather than commentary — the call ends after the reply playing (`HangupArmFrame(current_reply=True)`). `model`/`reasoning_effort`/`service_tier` are a 422 in client mode. `responses` (#243) is an OpenAI-hosted Responses model whose function calls the live service runs with TurnCall's handlers in the call's pipeline, so `end_call`'s hangup gate works; `timeout_seconds` bounds each such call. gpt-live-1's instructions gain a generated paragraph naming every tool; `system_prompt` reaches both, `delegation.instructions` replaces the delegate's. `s2s.extra.backend_model` is read as responses mode with that model. 422: `delegation` on any other provider, responses without `model`, `handoff_to_agent` among its tools. It waits for speech, so its session opens on a trailing developer message — the `first_message`, or a greeting — which pipecat sends as commentary once the session starts, the API's way of asking it to speak first (#248, `s2s_opening_messages`). Gemini Live and Nova Sonic open on a trailing **user** message instead, the turn each answers (#381: Gemini's adapter hands the system instruction back as a message for an empty context, so the service seeded nothing to answer; Nova Sonic 2 answers only a context ending in a user message); Realtime opens on the empty context), `google` (Gemini Live, `gemini-3.8-live`; `voice` defaults to `Charon`; its tools are constructor `tools=`, never on the context: pipecat re-opens a session whose first context brings tools, +763 ms to a WebRTC greeting (#459). A handoff opens a new session (`orchestrator/gemini_live.HandoffGeminiLive`, #464): pipecat applies neither the target's prompt nor its `LLMSetToolsFrame` to an open session, and a resumed one keeps the instruction and tools it was opened with, so the switch frames' tools replace the constructor's — none stays none, through later rollovers — and the session is opened fresh, seeded from the cleared context, ~0.6 s), `aws` (Amazon Nova Sonic 2, `amazon.nova-2-sonic-v1:0`; `voice` defaults to `matthew`, `s2s.extra.endpointing_sensitivity` = `LOW`\|`MEDIUM`\|`HIGH`. Sessions roll over every ~6 min and credentials are re-resolved each time. See `adr/0016`), `xai` (Grok Voice, #386: pipecat's `xai` realtime module, never the deprecated `grok` one; `grok-voice-3.0` pinned rather than the `grok-voice-latest` alias, `voice` defaults to `eve`; its own `xai` account, project credential then `XAI_API_KEY`; audio is PCM at the transport's rate. xAI answers a wrong key's handshake with a 400, not a 401, so the service files that one as AUTHENTICATION and `error.raised` still carries `key_rejected`. Opens on the empty context like Realtime: pipecat answers Grok's first context with a `response.create`, and `tests/live/test_live_xai_realtime.py` checks that it greets. #387, `orchestrator/grok_voice.py`: `s2s.base_url` (message points to gateway mode on `openai`), `s2s.temperature` and `s2s.max_tokens` are a 422 — Grok's session has none — and, since a call-init inline agent skips the schema, the same rule, applied by agent acceptance, refuses it at call-init (#481); `s2s.extra`'s `reasoning`/`replace`/`resumption` are set onto the session by name in xAI's shape (a bad value is a 422 naming `s2s.extra.<key>`), any other key warned about and dropped; `pipecat_vad` is pipecat's manual mode, `turn_detection=None`), `elevenlabs` (Eleven Realtime, #465, `orchestrator/eleven_realtime.py` + `eleven_realtime_service.py`: pipecat's OpenAI Realtime service at `wss://api.elevenlabs.io/v1/convai/realtime`, key as `xi-api-key` from the `elevenlabs` account; `eleven_realtime_v1_mini` default (`_max` passes through), `voice` `brian`, PCM 24 kHz. What pipecat's `SessionProperties` cannot carry is added to every `session.update`: `temperature` (allowed here), `max_tokens` as `max_response_output_tokens`, `max_duration_seconds` = `max_call_duration_seconds` + 30 capped at 7,200 (ElevenLabs closes a session there, default 600; an agent above 7,200 is a 422), and `s2s.extra.language` as the transcription language (input is always transcribed; no model is sent). `s2s.extra.eagerness` (`low`\|`medium`\|`high`) is semantic VAD's, the only VAD it has; `pipecat_vad` turns it off; other `extra` keys warned and dropped. ElevenLabs accepts a wrong key's socket, then closes it with `4001`, which pipecat's receive loop only logs: the subclass turns any close into a permanent error, AUTHENTICATION for `4001`, and `vendor = "elevenlabs"` makes `provider_of` name it. `s2s.base_url` is a 422, and so is `openai` gateway mode at an `elevenlabs.io` host (it would send the OpenAI key there) — both, applied by agent acceptance, also refuse a call-init inline agent at call-init (#481). It answers a `response.create` on an empty conversation with nothing, so it opens on a trailing **user** message like Gemini Live and Nova Sonic (#468, measured), and it writes its expressive tags into the reply's transcript (`[friendly] Hello`): `stage_directions.strip_voice_tags` drops a bracketed lowercase word or words from every assistant transcript (`[1]`, `[Your Name]` kept). `tests/live/test_live_elevenlabs_realtime.py` passes against ElevenLabs: the session (incl. `max_duration_seconds`) accepted, a wrong key's 4001, the greeting, Max calling a tool; the caller's speech is transcribed with no model sent. Mini called no tool in a real call or in replay with a 3,700-character prompt (KB, `end_call`), where Max called both every time: the guide says to use Max for any agent with tools. ElevenLabs takes the caller's first audio as the conversation starting and then refuses a voice or model in `session.update`, so `ElevenRealtime` drops input audio until its first `session.update` is sent (call a79c36a5). A key lacking the ElevenAgents (`convai_write`) permission gets the same 4001, so it too reads as `key_rejected`) — set `pipeline_mode: "s2s"`. Knowledge bases: `prompt` + `tool` on every provider, `auto` warned about and skipped (#254, see Knowledge Base). `stt.keyterms` (#455): on `openai` they are the session's input transcription `keywords`, transcribed by `gpt-transcribe` (pipecat's default `gpt-realtime-whisper` takes none; no keyterms = the default, unpinned), deduped keeping the first, a term holding `<`/`>`/a line break dropped (logged `openai_realtime_keywords_dropped`, and the agent read's `keyterms_unsendable_on_s2s`) since OpenAI refuses the whole session over one; OpenAI documents no count limit, so none is cut. Through a gateway (`s2s.base_url`) none are sent and no model pinned. There and on every other S2S provider the agent read warns `keyterms_ignored_on_s2s` and the build logs `keyterms_skipped`; one rule for both, `config_warnings.S2S_KEYTERM_PROVIDERS` + `realtime_keywords`. No `truncation` is sent, so a long Realtime call keeps the server's `auto` (oldest messages dropped as needed; `test_realtime_keywords.py` pins it). Sampling: `s2s.max_tokens` (both), `s2s.temperature` (google and elevenlabs only — Realtime GA rejects it with 422). `openai` accepts an optional `s2s.base_url` (`wss://`) to target an OpenAI-Realtime-compatible gateway (Vercel AI Gateway, LiteLLM) — routes models like `openai/gpt-realtime-2` over the same protocol (Grok Voice is the `xai` provider and Eleven Realtime the `elevenlabs` one, not gateways). SSRF-gated by `BYOM_ALLOWED_URL_PATTERNS`. `s2s.model`/`s2s.voice` default to OpenAI's (`gpt-realtime-2.1`/`alloy`) whatever the provider, so each non-OpenAI path swaps those sentinels for its own — and passes an explicitly chosen value through untouched, so a wrong one is reported by the provider rather than silently replaced |
 
 ## Project credentials
 
@@ -177,6 +189,61 @@ inbound message → session lookup/create → message history → [KB retrieval]
   → [chat_tools: webhook + MCP] → LLM chat completion (tool loop) → store reply → respond
 ```
 
+## Opening and running a call
+
+Every voice edge — each carrier's, WebRTC, WhatsApp voice, the website demo —
+does only what belongs to its protocol: it verifies the request, reads the
+call's parties and handles, answers in its own format and supplies a factory
+for its transport. The rest is two modules below the edges (#487, ADR-0034):
+
+- **Opening a call**, `services/call_opening.open_call(source, *,
+  project_id, session)`, where `source` is a `CallSource` the edge resolved:
+  a number's `NumberSource(number=, parties=, handles=, call_type=,
+  weighted=)` (every carrier's inbound call, `weighted=True`; WhatsApp's
+  connect, `weighted=False` — A/B weights are a phone call's), or WebRTC's
+  request. A source says whether its refusal is answered at a carrier
+  (`refused_unanswered`, and so announced as `call.rejected`; not WebRTC's)
+  and chooses its agent (`choose_agent(session, *, call_id)`) through the
+  shared choosers in `services/call_agents` (`call_init_agent`,
+  `stored_agent`). `open_call` runs agent acceptance (#474), the live-call
+  slot (#224), the call row (an inline agent's raw config as
+  `dynamic_config`, no agent id — ADR-0017) and `call.initializing` +
+  `call.started`. It answers an **`OpenedCall`** (`start`, the `CallStart`
+  its row and events were written from — id, project, `CallMetadata`,
+  parties, `EdgeHandles` — and `agent`, the accepted agent) or a
+  **`CallRefusal`** (`reason`: `live_call_limit` — `busy`, refuse
+  unanswered, `live_call_limit` its size — `no_agent`, `agent_refused` with
+  acceptance's `refusal`), which the edge turns into its reply. Nothing is
+  left of a refused call, and any failure before the row commits gives the
+  slot back. An outbound dial keeps its own opener (`place_outbound_call`)
+  but writes its row and events through the same `services/call_start`
+  (`write_call_row` / `write_call_start`).
+- **Running a call**, `orchestrator/call_runner.run_call(call, make_transport,
+  *, own_task)`: the drain count (#199), holding and renewing the slot and
+  freeing it however the run ends, MCP connect and close (a failed build, a
+  cancellation, the end of the call — in the task that connected them), the
+  ambience mixer at the factory's `sample_rate`, the `CallContext`
+  (`call_context`, with `DYNAMIC_AGENT_ID` for an inline agent), the build
+  and the start. It takes a `CallToRun`: `CallToRun.of(opened, ...)` for an
+  opened call; a carrier's media stream reads its call back from the row as
+  an `OpenedCall` and replaces `stream_sid` with the stream's own; the demo,
+  which opens nothing, builds one directly. `TransportFactory(make,
+  sample_rate, carries_video)` is the edge's transport. `own_task=True`
+  (WebRTC, WhatsApp voice, the demo, which return from a connection
+  callback) runs the call in a task the module keeps and returns once the
+  build succeeded, or raises what it raised; without it the run blocks until
+  the call ends (a carrier's media stream). A run cancelled before its
+  pipeline exists ends the call as a hangup during setup does: completed,
+  `call.ended` sent.
+
+A new edge calls both and remembers none of the steps:
+`tests/unit/test_voice_edges_use_the_call_module.py` fails, naming the module,
+on one that builds a voice transport without `run_call`, builds a call's
+pipeline itself, or writes a call row outside the opening module's row
+writer (`services/call_start`). What each
+step does is tested through the modules (`tests/integration/test_call_opening.py`,
+`test_run_call.py`, `test_outbound_opening.py`, `test_whatsapp_voice_opening.py`).
+
 ## Carriers
 
 A **carrier** is the telephony company a number belongs to (ADR-0022): Twilio,
@@ -194,7 +261,11 @@ them:
   picks the serializer from the **call's** carrier (`calls.provider`) through
   `transport_factory.CARRIER_MEDIA`. A call whose carrier has no entry there is
   refused before anything is built. Past the serializer nothing learns the
-  carrier.
+  carrier. Once the stream is proven the call's (below), the entry point
+  accepts the row's agent again (#481: an inline one as `call_init`, a stored
+  one by id — the only check an outbound dial's own agent gets), which makes
+  it a `CallToRun`, and runs it through `run_call` (see "Opening and running
+  a call"); a refused one is failed with the reason and its slot freed.
 - **A media stream must prove it is the call's** (the takeover fix). A call
   id is not a secret — it rides in webhooks, call-init, the API, logs — and
   every route used to build the real pipeline on any socket that named one,
@@ -227,11 +298,13 @@ them:
   `CARRIER_MEDIA` entry. Telnyx runs every case; Asterisk every case but the
   warm transfers (`WARM_TRANSFER_CARRIERS`), since its transfer is a `continue`
   into the PBX's dialplan, which has no briefing or message of ours to play.
-- **The shared middle of an inbound call** — resolve the agent (call-init, A/B
-  weights, the bound agent), create the call row on its carrier, record
-  `call.initializing` + `call.started` — is `services/inbound_call
-  .open_inbound_call`, for every carrier's edge. An edge only answers numbers
-  bound on its own carrier. A number's stored agent (A/B pick included) is
+- **An inbound call is opened** by `services/call_opening.open_call` (#490),
+  for every carrier's edge (see "Opening and running a call"): the edge hands
+  it a `NumberSource` (the number, the `CallParties`, the edge's
+  `EdgeHandles` — carrier, its call id, keys of its own on the row's
+  metadata), which resolves the agent (call-init, A/B weights, the bound
+  agent), and answers the carrier from the `OpenedCall` or `CallRefusal` it
+  gets back. An edge only answers numbers bound on its own carrier. A number's stored agent (A/B pick included) is
   looked up in the number's project and goes through agent acceptance (origin
   `stored_call`, #480): one saved before a newer rule existed is refused there
   (logged `agent_refused`), so the call is refused at the carrier and its slot
@@ -257,7 +330,7 @@ them:
 ```
 Telnyx POSTs call.initiated → /webhooks/telnyx/voice (Ed25519-signed)
   → verify with the key of the project the call/number belongs to
-  → open_inbound_call (carrier "telnyx") → REST `answer` with stream_url
+  → open_call (carrier "telnyx") → REST `answer` with stream_url
   → Telnyx opens /ws/telnyx/media-stream/{call_id}/{token} → run_media_stream
      (pipecat TelnyxFrameSerializer, PCMU both ways)
   → stream ends → REST `hangup`; call.hangup is recorded on the event log
@@ -329,7 +402,7 @@ Telnyx POSTs call.initiated → /webhooks/telnyx/voice (Ed25519-signed)
   `user_busy`/`call_rejected` → `busy`, `not_found` → `failed` +
   `call.failed` — which is what a campaign's retry policy reads.
 - **The live-call limit** (#224) admits an inbound call in
-  `open_inbound_call`, ahead of call-init, for every carrier; an outbound one
+  `call_opening.open_call`, ahead of call-init, for every carrier; an outbound one
   in `place_outbound_call`, as on Twilio.
 - **DTMF** is the `send_dtmf` command; the stream keeps running.
 
@@ -410,7 +483,7 @@ the channel id. Verified against a real 23.4.1 by `tests/live/test_live_asterisk
   — or one over the project's live-call limit (#224; `call.rejected` with
   `transport: "asterisk"`) — is `continue`d **unanswered** to the dialplan's
   next priority, so the PBX's own fallback takes it. Admission is
-  `open_inbound_call`, as for every carrier.
+  `call_opening.open_call`, as for every carrier.
 - **The media route** is `/ws/asterisk-media` (`webhooks/asterisk_media_stream.py`):
   the PBX's `websocket_client.conf` entry (`ASTERISK_MEDIA_CONNECTION`,
   default `turncall`, `connection_type=per_call_config`) points its `uri` here.
@@ -645,14 +718,19 @@ Customer calls WhatsApp Business number → Meta POSTs /webhooks/whatsapp (field
   → on "terminate" event: cleanup
 ```
 
-A connect is refused **before** pipecat's client answers it (#483,
-`webhooks/whatsapp_handlers._admit_connect`): a number nobody bound, a
-project at its live-call limit (#224), and a call with no usable agent —
-call-init failing or naming none, another project's `agent_id` (#475), an
-agent acceptance refuses (#477), a bound agent whose row is gone — are
-rejected with `reject_call_to_whatsapp` and the slot freed. The agent is
-resolved there, once; the connection callback only writes the call row and
-starts the pipeline on it.
+A connect is opened **before** pipecat's client answers it (#483, #494,
+`webhooks/whatsapp_handlers._open_connect`), through `services/call_opening
+.open_call` like every inbound call (call-init's agent, else the bound one;
+no A/B weights, which are a phone call's): a number nobody
+bound, a project at its live-call limit (#224), and a call with no usable
+agent — call-init failing or naming none, another project's `agent_id`
+(#475), an agent acceptance refuses (#477), a bound agent whose row is gone —
+are rejected with `reject_call_to_whatsapp`, the slot freed and no row. The
+connection callback only runs the opened call (`CallToRun.of` → `run_call`);
+a connect pipecat's client then fails to answer has its slot freed and its
+call failed. The row keeps the default carrier and no `provider_call_sid`
+(WhatsApp's call id is `metadata.whatsapp_call_id`), so no carrier hang-up
+acts on it.
 
 ### WhatsApp Webhook Setup
 1. Set Callback URL: `https://<host>/webhooks/whatsapp`
@@ -733,9 +811,10 @@ DELETE /v1/ambience-sounds/{id}       # 409 naming the agents while any names it
   agents alike (#173). Stored agents are also checked at save (422).
 - **Every voice transport, S2S included; never evals.** The mixer lives in the
   transport, so there is no TTS stage to gate on. An eval run carries an
-  `ambience_skipped` warning instead. Every entry point hands its voice
-  transport a `mixer=` — `tests/unit/test_ambience_wiring.py` fails on one
-  that does not.
+  `ambience_skipped` warning instead. `run_call` builds the mixer at the
+  edge's rate and hands it to the edge's transport factory, so every voice
+  call gets one (`tests/integration/test_run_call.py`); each factory carrying
+  the mixer it is given is `tests/unit/test_ambience_wiring.py`'s.
 - **A streamed voice is judged before the mix** (#265). gpt-live-1 and the
   video avatars stream silence too, and pipecat finds the end of a reply by
   that silence *after* mixing the room in — so the bot never stopped speaking
@@ -750,6 +829,34 @@ DELETE /v1/ambience-sounds/{id}       # 409 naming the agents while any names it
 
 Key files: `services/ambience_ingest.py`, `api/v1/ambience.py`,
 `orchestrator/ambience.py`, `storage/repositories/ambience_repo.py`.
+
+## Noise suppression
+
+RNNoise on the caller's audio (#573; the inbound mirror of ambience,
+never called "noise cancellation"). Agent config `noise_suppression:
+{"enabled": true}`, off by default, RNNoise only (`NoiseSuppressionConfig` in
+the domain, `NoiseSuppressionSchema` at the API: a malformed value is a 422 on
+a stored agent; an inline agent's reads as off with a warning, never failing
+the call). pipecat's `RNNoiseFilter` becomes the transport's `audio_in_filter`,
+so STT, VAD and a realtime model hear the cleaned audio, on every voice
+transport, cascade and S2S. Needs pipecat's `rnnoise` extra (`pyrnnoise`).
+
+- **`run_call` hands it over**, beside the ambience mixer:
+  `make(mixer=, noise_filter=)` (`orchestrator/noise_suppression.build_noise_filter`),
+  so no edge remembers it. Each voice factory takes `noise_filter`; the eval
+  transport deliberately does not. `tests/unit/test_noise_suppression.py` fails
+  on a factory that drops it, as `test_ambience_wiring.py` does for the mixer.
+- **Never a reason to fail.** A transport rate outside `FILTER_RATES` is
+  skipped at build; an engine that cannot start, or a filter that raises, lets
+  the audio through unfiltered (`ReportingRNNoiseFilter`). Each records a
+  stored-only `noise_suppression.unavailable {reason}` call event, the shape of
+  `avatar.unavailable`: once per reason, never dispatched, none in an eval or
+  with no database. `reason` is `NoiseSuppressionUnavailableReason`
+  (`unsupported_rate`, `engine_unavailable`, `filter_failed`), an identifier
+  in `redaction._IDENTIFIERS_BY_EVENT`.
+- **Evals skip it**: the run carries a `noise_suppression_skipped` warning
+  (`evals/run_warnings.warn_noise_suppression_skipped`). `turncall-demo`
+  accepts agents with it on (no event is stored there).
 
 ## Website demo
 
@@ -777,7 +884,9 @@ It authenticates nothing: what fronts it decides who calls.
   `agent_acceptance.accept_raw_config`: the whole schema, no event loop), which
   keeps inline `knowledge_bases` — the schema's dump used to drop them, so the
   KB refusal never fired.
-- Calls are counted (`drain.live_call`) and SIGTERM drains as in the API.
+- Calls run through `run_call` (#493) with no session factory: no row, no
+  slot, nothing recorded, but counted for the drain, and SIGTERM drains as in
+  the API.
 - `tests/integration/test_demo_call.py`: an aiortc caller on the harness stubs,
   with DATABASE_URL and REDIS_URL pointing at nothing; fails on any error a
   `turncall` logger records.
@@ -819,7 +928,7 @@ row is written: an `agent_id` outside the project, an inline config the domain
 model cannot read, or one breaking a provider rule or the procedures graph rule
 is refused, logged `agent_refused` with origin, project and reason, and the
 transport answers as for an answer naming no agent. Inbound phone calls (every
-carrier, `services/inbound_call`) are refused at the carrier, before the caller
+carrier, `services/call_opening`) are refused at the carrier, before the caller
 is answered; WebRTC answers `502 invalid_agent_config` whose `details` carry
 `{reason, field}` (an answer naming no agent stays `502 internal_error`);
 WhatsApp voice rejects the call unanswered (`reject_call_to_whatsapp`, #483),
@@ -877,14 +986,17 @@ the transport refuses as for an answer naming none.
 
 `agent` (inline config) instead of `agent_id` means there is nothing in `agents`
 to point at, so `calls.active_agent_id` stays **null** for the whole call and
-every event carries `agent_id: null`. Two rules hold it together, and every voice
-transport obeys both (`adr/0017`):
+every event carries `agent_id: null`. Two rules hold it together (`adr/0017`),
+and the call module holds both for every voice edge (see "Opening and running
+a call"):
 
 - `CallContext(agent_id=... or DYNAMIC_AGENT_ID)` — the zero-UUID sentinel from
-  `orchestrator/pipeline_factory.py`, never a locally invented one, and never
-  written to `active_agent_id`.
-- the config is stored raw as `metadata_json["dynamic_config"]` by whatever
-  creates the call row. `services/call_analysis_trigger.config_for_call()` is
+  `orchestrator/pipeline_factory.py`, never written to `active_agent_id`.
+  `call_runner.call_context` builds every call's context, the one the media
+  stream fails a call it refuses in included.
+- the config is stored raw as `metadata_json["dynamic_config"]` on the call
+  row, which the opening module writes (`open_call`, and
+  `call_start.write_call_row` for an outbound dial). `services/call_analysis_trigger.config_for_call()` is
   the only reader — post-call code must go through it rather than
   `agent.config_blob`, **log lines included**.
 
@@ -894,8 +1006,10 @@ the second skips post-call processing, and since that trigger dispatches
 credentials (MCP headers, an inline `llm.api_key`), so it is never shown: the
 call read and `call.ended`'s `metadata` drop it (`call_view.public_metadata`,
 #276), and `POST /v1/calls/outbound` refuses a `metadata.dynamic_config` with
-a 422 — only call-init puts one there. `tests/unit/test_inline_agent_context.py`
-guards both structurally.
+a 422 — only call-init puts one there. Tested through the module
+(`tests/integration/test_call_opening.py`, `test_run_call.py`,
+`test_outbound_opening.py`) and end to end on every transport
+(`test_voice_call_init_acceptance.py`).
 
 Knowledge bases are links on an agent row, so an inline config names its own in
 `knowledge_bases` (#260, the link's fields). `pipeline_builder._assemble` reads
@@ -1371,24 +1485,29 @@ A/B-routes with the agent, and a call-init inline agent carries its own.
   at step '<id>'`, `details.allowed: []`), so `completed` / `escalated_at`
   cannot be undone. A finished `on_request` procedure is not started again.
   A procedure started at an ending step is finished at once.
-- **A move costs no extra inference** (#445). `MoveAfterSpeech`, right after
-  the LLM (the failover group) in every cascade pipeline, sets the `run_llm`
-  of each result in a response that reported a move: False until the
-  response's last call settles, then True, or False when the response spoke
-  (a non-blank `LLMTextFrame` the TTS reads) and held only moves. So speech
-  plus a move is one inference, a move alone gets one that answers the
-  caller, a refusal beside speech is read on the next turn's inference, and a
-  move beside a step's lookup is answered once, with both results in (pipecat's
-  group rule ran the LLM twice when the move settled before the lookup's
-  in-progress frame reached the aggregator). Decided after the LLM, not in
-  the handler, which runs before the text has passed; a SystemFrame can jump
-  data frames, so only the call list (`FunctionCallsStartedFrame`) is read
-  from one. A tool's own `run_llm` (`load_skill`) is kept; a response with
-  no move is pipecat's. The result's properties are set on the frame itself
-  (a rebuilt frame would be a new id to observers). A call cancelled by a
-  barge-in (`FunctionCallCancelFrame`) is waited on no more, and an
-  `InterruptionFrame` forgets every unsettled call, so a sibling's result is
-  never held at `run_llm=False`.
+- **A move costs no extra inference** (#445, regrouped on pipecat 1.18 by
+  #570). `MoveAfterSpeech`, right after the LLM (the failover group) in every
+  cascade pipeline, sets `run_llm=False` on each result of a response that
+  spoke (a non-blank `LLMTextFrame` the TTS reads) and held **only moves**.
+  So speech plus a move is one inference (none of its own), a refusal beside
+  speech is read on the next turn's inference. Everything else is pipecat's:
+  since 1.18 the LLM service gives one response's calls a `group_id`
+  (`group_parallel_tools`, on by default, never turned off here) and the
+  assistant aggregator runs the LLM once, when the last call of the group
+  settles, counting a sibling announced but not yet in progress. So a move
+  alone gets one inference that answers the caller, and a move beside a
+  step's lookup is answered once, with both results in, even when the move
+  settles before the lookup's in-progress frame arrives — the case that ran
+  the LLM twice, which `MoveAfterSpeech` used to track by hand. Pinned by
+  `test_pipecat_parallel_tool_grouping.py` (pipecat's aggregator alone) and
+  `test_move_after_speech.py` (the processor in front of it, counting
+  inferences). Decided after the LLM, not in the handler, which runs before
+  the text has passed; a SystemFrame can jump data frames, so only the call
+  list (`FunctionCallsStartedFrame`) is read from one. A tool's own `run_llm`
+  (`load_skill`) is kept; a response with no move is pipecat's. The result's
+  properties are set on the frame itself (a rebuilt frame would be a new id to
+  observers). A call cancelled by a barge-in (`FunctionCallCancelFrame`) is
+  forgotten, and an `InterruptionFrame` forgets every unsettled call.
 
 - **The graph rule** (#444): `domain/procedure_graph.procedures_refusal`,
   pure, first problem wins, `procedures[i] '<name>': step '<id>' ...`. Unique
@@ -1545,9 +1664,9 @@ task running the call can do — so they go through the call (#215, tracker
 (`services/live_call_channel.py`):
 
 - `CallSession.start()` subscribes before the call reads as live and drops it
-  when the call stops running, so every voice transport has it (Twilio,
-  WebRTC, WhatsApp all end there; `test_live_control_wiring.py` fails on an
-  entry point that does not). None in an eval. Its connection is its own,
+  when the call stops running, so every voice call has it: `run_call` starts
+  every call's session (`test_run_call.py` sends a message to one). None in
+  an eval. Its connection is its own,
   outside the shared pool — a subscription holds it for the whole call. A
   Redis that cannot be reached costs the call its channel, never the call.
 - The API publishes `{kind, body, id}`. `PUBLISH`'s receiver count of **0 is a
@@ -1556,8 +1675,9 @@ task running the call can do — so they go through the call (#215, tracker
   `call_did_not_acknowledge`**. A handler that raises `ControlRefused` is a 409
   with its reason. Handlers run one at a time per call, in arrival order.
 - `message`: appended to the context (`run_llm=False`), read on the agent's
-  next turn. Cascade only — a realtime model reads no context added after it
-  starts, so S2S refuses it rather than answer 200 for a message nothing reads.
+  next turn. Cascade only: S2S refuses it (409) pending #519. gpt-live-1 reads
+  no context after its first; the other realtime services take an append into
+  their session since pipecat 1.17, but accepting it there is not enabled yet.
 - `handoff` (#216): the call runs `tool_bridge.run_handoff` — the model's
   `handoff_to_agent` path, prepare / commit / apply (#144) — on its own LLM,
   context and worker (`live_control.stages_of`), so the record and the pipeline
@@ -1656,6 +1776,18 @@ PUT refreshes this process's entry, other replicas see it within the TTL.
   runtime downloads are off: a missing model raises instead of
   pip-installing, and `TLDEXTRACT_PUBLIC_SUFFIX_LIST_URLS=""` keeps the email
   recognizer offline. Fails closed: never raw because redaction broke.
+- **Deepgram's usage records** (#572, ADR-0024). A call whose project has
+  redaction on builds its Deepgram STT with `redact_usage` — Nova, Flux
+  (owning the turn or `flux_turns: "smart_turn"`) and every Deepgram
+  `stt.failover` member — so Deepgram stores keyterms and the like as
+  `[REDACTED]` in its own usage records. Off, the request is unchanged; it
+  beats a `redact_usage` in `stt.extra`. `pipeline_builder.redacts_usage`
+  reads the policy through `policy_for_project`, the same per-process cache
+  (`POLICY_TTL_SECONDS`) as the rest of the call, so turning redaction on
+  reaches the next call and the build never loads the detector (no database,
+  as in the demo: off). Needs `deepgram-sdk>=7.19.0`. Tests:
+  `tests/unit/test_deepgram_redact_usage.py`,
+  `tests/live/test_live_deepgram_redact_usage.py`.
 - **#314** extends it past call events. `redaction.redact_json` (user JSON:
   every string whatever its key, and integers of `NUMBER_DIGITS`+ digits as
   their digits) stores `tool_invocations.input_json` / `output_json`
@@ -1776,10 +1908,11 @@ and only hands the signal back once the process is empty:
   (`pending_post_call_tasks`, `pending_deliveries`) so `call.ended` goes out.
   Then `signal.raise_signal(SIGTERM)` with uvicorn's handler restored; the
   process exits by the signal (-15 / 143). A second SIGTERM hands back at once.
-- A call is counted by `drain.live_call(...)` at the transport entry points —
-  `webhooks/media_stream.py` (Twilio) and `pipeline_builder.start_call_pipeline`
-  (WebRTC, WhatsApp voice) — from config resolution through finalize. A new
-  voice entry point must count its calls the same way.
+- A call is counted by `drain.live_call(...)` in `call_runner.run_call`, for
+  every voice edge (each carrier's media stream, WebRTC, WhatsApp voice, the
+  demo), from before its MCP servers connect through finalize. An edge that
+  runs its calls through `run_call` (see "Opening and running a call") has
+  nothing to remember.
 - `GET /metrics`: `turncall_active_calls`, per process, Prometheus text, no
   client library.
 
@@ -1823,16 +1956,18 @@ env default, `0` there = unlimited). Redis unreachable → admitted and logged:
 a guardrail must not take the phone line down.
 
 - **Live calls per project** (#224). Every voice call takes a slot under its
-  call id *before* its row is written (`call_repo.create_call(call_id=)`):
-  inbound phone calls in `services/inbound_call.open_inbound_call` (every
-  carrier, #217) and WhatsApp voice in its webhook — over the limit, refused
+  call id *before* its row is written, in the opening module
+  (`services/call_opening.open_call`: every carrier's inbound call, WebRTC,
+  WhatsApp voice; an outbound dial in `place_outbound_call`, which writes its
+  row through the same `write_call_row`), and any failure before the row
+  commits gives it back. Over the limit, an inbound call is refused
   unanswered at the carrier (Twilio `<Reject reason="busy"/>`, Telnyx's
   `reject` command with cause `USER_BUSY`, Asterisk `continue` back to the
   dialplan, WhatsApp `reject`) and dispatched as
   `call.rejected` with **no** `call_id` (there is no row) —
-  outbound in `place_outbound_call` and WebRTC in `/connect`, both `429`.
-  A slot is a **lease** (`LIVE_CALL_LEASE_MS`, 2 min) that whoever runs the call
-  renews (`hold_live_call`, in `media_stream` and `start_call_pipeline`) and
+  outbound and WebRTC in `/connect` answer `429`.
+  A slot is a **lease** (`LIVE_CALL_LEASE_MS`, 2 min) that `run_call` renews
+  (`hold_live_call`) for every call it runs and
   frees on any exit; the Twilio status callback frees it on any terminal status
   (an unanswered outbound call's only ending), as Telnyx's `call.hangup` does
   and the Asterisk edge for a caller who leaves before the media is up, and a
@@ -1840,8 +1975,9 @@ a guardrail must not take the phone line down.
   once. A server that dies frees nothing — its leases lapse, so a crash costs a
   project slots for two minutes, never for good. Every call is counted even
   unlimited, so a limit set mid-day counts what is already live.
-  `test_live_call_limit_wiring.py` fails on a call row written without a slot
-  or a call run without a hold. Evals take none (not calls).
+  `test_call_opening.py` and `test_run_call.py` hold the slot's taking,
+  return and hold; `test_voice_edges_use_the_call_module.py` holds every edge
+  to the module. Evals take none (not calls).
 - **Outbound calls per second, per number** (#225). A sliding one-second
   window keyed on the from-number's E.164 (a carrier's cap is on the number),
   checked in `place_outbound_call` after the live-call slot
@@ -2211,7 +2347,16 @@ one target.
   naming the version instead (#100).
 - **`errored` is not `failed`.** The harness not completing is neither a pass
   nor a fail and never counts toward a rate. No `score` column —
-  `passed_count`/`failed_count` out of `iterations`.
+  `passed_count`/`failed_count` out of `iterations`. A judge that could not
+  decide is the same (#501): pipecat 1.17 reports a judge call failing twice
+  as a `judge_no_verdict` failure, and an iteration whose only failures are
+  those — or a simulation whose goal, or a metric short of its `min_score`,
+  went unjudged — is `errored`, its `error` `the judge gave no verdict: ...`
+  with credentials masked (`result_mapping._masked`, pipecat's
+  `redact_secrets` through `orchestrator/eval_services`), the transcript kept; the CLI exits 2. A real failure
+  beside it keeps the iteration `failed`. Like any errored iteration (a
+  harness timeout) it counts toward neither rate: passes beside it make the
+  run `passed`.
 - **Three snapshots per run**: `resolved_config`, `resolved_scenario`,
   `harness_config`. ADR-0017's rule one level out. `resolved_config` carries
   `resolved_skills` for an agent listing skills (#431), resolved once for the
@@ -2227,8 +2372,9 @@ one target.
   refused and the iteration is `errored` naming it; `live` is the typed opt-in
   for read-only tools. What each iteration called lands in its results entry as
   `tool_calls`, each with its `outcome` (`mocked`, `refused`, `executed`, or
-  `applied` for `load_skill` and `move_to_step`, which are never mocked: they
-  change the agent under test, #431, #449 — see "Skills", "Procedures"). Mocks are the **scenario's**, never the
+  `applied` for `load_skill`, `move_to_step` and a cancellable tool's
+  `cancel_<name>`, which are never mocked: they change the agent under test,
+  #431, #449, #504 — see "Skills", "Procedures", "Tools"). Mocks are the **scenario's**, never the
   run's: "the booking succeeds" and "the booking fails" are two tests.
 
 ### Writing a scenario that actually catches a provider regression
@@ -2236,7 +2382,8 @@ The vocabulary is wider than this file's examples: `definition` is stored
 verbatim, so every pipecat 1.11 field is already reachable — `send_after`
 barge-in, `absent`, `within_ms`, `stop_on_failure`, `function_call_stopped`,
 simulation `measure:` metrics, `context:` (which **replaces** the agent's
-prompt). `tests/unit/test_scenario_vocabulary.py` parses each one and reads the
+prompt), and 1.17's `allow_continue`, `metrics` (`metric:`/`processor:`) and
+`server_message` (#501). `tests/unit/test_scenario_vocabulary.py` parses each one and reads the
 value back, so a pipecat rename fails there. None of it reported a verdict
 until the RTVI bridge was wired (2.0.0) — the eval pipeline built no `RTVIProcessor`/`RTVIObserver`,
 so every run died at pipecat's `bot-ready` handshake and scored `errored`. Both
@@ -2254,7 +2401,8 @@ parser and checks *shape*, not strength, so this one is checked separately and
 both carry `scenario_cannot_fail` when no expectation asserts content, and
 `content_free_expectations` naming the weak ones when only some do — and a
 `matches:`-only expectation is one of the things it catches. A
-`function_call` with its `calls:` is a real assertion; a simulation is exempt,
+`function_call` with its `calls:` is a real assertion, and so is a `metrics`
+expectation (#501: a provider that never answered measured nothing); a simulation is exempt,
 since its judge rules on `success` over the whole conversation. Such a run scores **`failed`**, never
 `errored`; errored means the harness could not complete and is kept out of
 every rate, which would hide exactly the #63/#64/#65 class evals exist for.
@@ -2274,6 +2422,29 @@ agent for the judge. Pipecat *requires* both to be named as soon as the
 modality is audio — it raises otherwise — so `with_modality` fills the pair a
 scenario did not name (`DEFAULT_USER_SPEECH` / `DEFAULT_BOT_TRANSCRIPTION`),
 and a scenario's own `user.speech:` / `judge.transcription:` always wins.
+
+The transcriber can be hosted instead (#502, `evals/transcription.py`):
+`judge.transcription: {provider: deepgram, model?, language?}` — a typed
+provider, like the judge's, compiled at run time to a factory TurnCall ships
+(pipecat's `DeepgramSegmentedSTTService`, built in `orchestrator/eval_services`
+since only `orchestrator/` imports pipecat anew, the shared aiohttp session, key by
+`credentials.current()`: project `deepgram` credential, then
+`DEEPGRAM_API_KEY`; none is a `JudgeUnavailable` erroring the run). `provider:
+moonshine` and pipecat's own `service: moonshine|whisper` blocks still work.
+Checked at the API (`transcription.check`, 422): an unknown provider, a
+provider beside a `service`, another key, a bad language. A `service` pipecat
+cannot build (`service: deepgram`) only where every run builds the block, a
+definition whose `judge.modality` is audio: a text run never reads it, so one
+stored before #502 may have run. Elsewhere it is kept, the scenario read warns
+`transcription_unbuildable` (`transcription.warnings`), and only an audio run
+errors on it — `with_modality` compiles the block for an audio judge alone, so
+a text run of an old definition is untouched.
+`EVAL_BOT_TRANSCRIPTION_PROVIDER` is the platform's block, used in place of
+Moonshine when the scenario names none (`runner._platform_transcription` →
+`with_modality(bot_transcription=)`). `harness_config` records
+`bot_transcription` and `bot_transcription_provider`; `judge_changed` compares
+them only between two runs that both had one, so a text run against an audio
+run is no change. Not a call STT.
 
 A run's results entry carries **both** views of each reply: `content` is what
 the judge read, `text` the agent's own words when the two differ. That
@@ -2479,6 +2650,7 @@ Optional `webhook_secret`: when set, each POST is HMAC-signed (`X-TurnCall-Signa
   "description": "When/why the LLM should invoke this",
   "parameters_schema": {"type": "object", "properties": {...}, "required": [...]},
   "execution_mode": "sync",          // "async" survives an interruption (voice only)
+  "cancellable": false,              // async only: the model gets cancel_<name> (#504)
   "webhook_url": "https://...",
   "webhook_secret": "optional — HMAC-sign tool POSTs",
   "timeout_seconds": 10,
@@ -2487,6 +2659,63 @@ Optional `webhook_secret`: when set, each POST is HMAC-signed (`X-TurnCall-Signa
 ```
 
 `execution_mode` (voice only): `sync` (default) cancels an in-flight call when the caller talks over the agent; `async` lets it finish and delivers the result when it arrives — for a lookup slower than the conversation. Maps to Pipecat's `cancel_on_interruption`. Text turns are request/response, so the field is ignored there.
+
+`cancellable` (#504, voice only, ignored on text): an async tool marked so is registered with pipecat's `cancellable_by_llm`, whose `AsyncToolLLMExtension` offers the model `cancel_<name>` (and its instructions) while a call of it runs. On a sync tool it is a 422, and the same rule (`domain/cancellable_tools.cancellable_refusal`), applied by agent acceptance, refuses a call-init inline agent at call-init (field `tools[i]`). An agent tool already named `cancel_<name>` keeps the name and no cancel tool is offered (pipecat's rule; `cancel_tool_names` mirrors it). The cancel tools are pipecat's: `orchestrator/tool_cancels.record_cancels` wraps the extension instance's `_cancel` with `tool_bridge.recorded_cancel_tool` before the first cancellable tool is registered (a private method, pinned by `tests/unit/test_cancellable_tools.py`), so each cancel is an invocation of its own and an eval runs it whatever its mocks say (`applied`; its mock is ignored with `mock_ignored`, `run_warnings.warn_never_mocked(cancel_tools=)`).
+
+**Wait reassurance** (#505, `orchestrator/wait_reassurance.py`): agent config
+`wait_reassurance: {enabled, interval_secs}` (off; 10 s, pipecat's default;
+1–300, the domain's `WAIT_REASSURANCE_INTERVAL_RANGE` at the API and for an
+inline agent alike). On, `with_wait_reassurance` attaches pipecat's
+`WaitReassuranceLLMExtension` (its own instruction and prompt) to the call's
+LLM at the cascade build, one per failover member, since an extension belongs
+to one service. **User waiting** — quiet after the agent's turn while an
+async tool runs, which pipecat announces as background work — for
+`interval_secs` makes the user aggregator broadcast a `UserWaitingFrame`; the
+extension appends a developer message and runs the LLM, which says one short
+line or answers the silent mark `∅`, dropped unspoken and out of the context
+and broadcast as an `LLMMarkerResponseFrame` of kind `silent` (an eval's
+`llm_marker` with `marker: silent`; a mock answers at once, so the eval's tool
+runs `live`). Never a strike: the idle guard counts `on_user_turn_idle`, which
+pipecat does not fire with background work in flight; `CallSession` only logs
+`user_waiting`. One rule, `wait_reassurance.refusal`, applied by agent
+acceptance (field `wait_reassurance`, so call-init refuses an inline agent) and
+the API schema: a 422 on every S2S agent but an `openai_live` client delegate.
+
+On that delegate (#506, `orchestrator/delegate_reassurance.py`) the delegate's
+LLM, every failover member, gets `DelegateWaitReassurance`, the extension's
+subclass (pipecat's instruction and prompt), and the delegate decides. It runs
+in pipecat's backend worker, outside the call's pipeline, so the parts are
+joined by hand (`wire_delegate_reassurance`): the live service
+(`DelegationTrackingLiveService`, told by `reassure_while_delegating`, through
+its `ReassuranceRelay`) broadcasts `BackgroundWorkStartedFrame` when a run of client delegations
+starts and `BackgroundWorkFinishedFrame` when none is left, and the call's S2S
+user aggregator gets `user_waiting_timeout=interval_secs`, so the caller's
+silence is user waiting, timed in front of gpt-live-1 — never idle, so the
+#257 hold in `_arm_idle_guard` is not reached (it still answers a delegation of
+an agent without wait reassurance; `test_delegation_idle_hold.py` builds none).
+The live service hands the call's `UserWaitingFrame` to the delegate's worker
+(`queue_frame`) while a delegation is current. The subclass asks the model only
+between runs (in a response or with a context queued, it answers silence at
+once: a reassurance asked mid-run would follow the answer being written),
+times nothing inside the worker (it drops pipecat's `StartFrame` timeout
+update), tells the answering run by its context holding a prompt more than
+when it asked (a tool result lands in place, before an unanswered prompt), and
+keeps that run's text out of the worker's outputs: `spoken_line` reads it
+(`>>` dropped, a marked part after a note, `∅` after the mark or not is
+silence) and `on_decided` hands the live service the line, relayed as
+commentary for gpt-live-1 to voice (`relay_reassurance`; never `answered`, so
+the delegation's outcome and pipecat's no-answer stand-in are the result's),
+or None, on which it pushes a silent `LLMMarkerResponseFrame` upstream so the
+waiting interval starts over. A spoken line is appended to the delegate's
+context as its assistant message. Dropped when the delegation asked about is
+over or answered, or the call is ending. Reads the parent's `_prompt` and
+`_silent_mark` and pipecat's `_current_delegation` and delegate backend,
+pinned with the `StartFrame` drop by `test_delegate_wait_reassurance.py`'s
+canaries. `tests/unit/test_delegate_wait_reassurance.py` runs the
+factory's aggregator and live service under pipecat's worker runner with the
+real `BackendLLMWorker` and a scripted delegate model;
+`tests/live/test_live_openai_live_wait_reassurance.py` (both GPT-Live models,
+`tests/gpt_live_models.py`; OpenAI key).
 
 ### MCP Tools (Model Context Protocol)
 Connect agents to MCP servers for auto-discovered tools. Tools are fetched at call start via `tools/list` and registered alongside webhook/builtin tools.
@@ -2510,8 +2739,7 @@ Connect agents to MCP servers for auto-discovered tools. Tools are fetched at ca
 - `services/mcp_client.py` — `MCPSessionManager`: connect, discover, call, cleanup. **mcp 2.x only** (`mcp>=2.1.1,<3`), which pipecat 1.12's `mcp` extra forces: the dual-spelling reads for 1.x's `Tool.inputSchema` / `CallToolResult.isError` are gone, since under that pin they could never match — on 2.x the old names survive only as pydantic aliases. Uses `streamable_http_client`, building its own HTTP client for headers/timeout
 - `orchestrator/tool_bridge.py` — Routes MCP tool calls through MCP client
 - `orchestrator/pipeline_factory.py` — Merges MCP tools into pipeline at creation
-- `orchestrator/pipeline_builder.py` — `start_call_pipeline()`: MCP discovery for WebRTC + WhatsApp voice (in the task that also runs the call — MCP transports open anyio cancel scopes that must be exited where they were entered)
-- `webhooks/media_stream.py` — MCP discovery before pipeline start (every carrier's media stream)
+- `orchestrator/call_runner.py` — `run_call()`: runs every voice call (each carrier's media stream, WebRTC, WhatsApp voice, the demo; #491–#493) — drain count, live-call slot, MCP connect and close (in the task that also runs the call: MCP transports open anyio cancel scopes that must be exited where they were entered), ambience mixer, call context, build, start. See "Opening and running a call"
 - `services/chat_tools.py` — webhook + MCP tools for text turns (per-message connect/close)
 - `services/tool_webhook.py` — the shared webhook POST + HMAC signing, used by both paths
 - `services/url_allowlist.py` — `check_url_allowed()`: MCP urls + BYOM/S2S base_urls share one SSRF gate (`BYOM_ALLOWED_URL_PATTERNS`; empty = allow all). Matches the whole URL **and** the host separately, so the trusted name can't be smuggled into a path, query or `user@` prefix
@@ -2522,7 +2750,9 @@ Tool names are flat and unique: precedence is built-in > agent `tools` > MCP (se
 Tools run on voice **and** text, on every LLM provider — OpenAI-compatible (`tools`/`tool_calls`), Anthropic (`input_schema` + tool_use/tool_result blocks) and Bedrock Converse (`toolSpec`/`toolUse`/`toolResult`) each have their own dialect in `llm_text.py`. Built-ins are voice-only — they resolve through `call_control` against a live `call_id` — except `load_skill`, which a text turn offers to an agent with skills (#430, see "Skills"). `query_knowledge` is not a built-in and runs on both: a text turn offers it for the agent's `tool`-mode knowledge bases and loaded skills' (`chat_tools._search`, over `services/retrieval.query_knowledge`, the same search the voice handler runs), last, so an agent tool of that name keeps it. Calls within one round run concurrently. Text turns cap at `_MAX_TOOL_ROUNDS` (5), then re-ask with the tools withheld so a reply always goes out.
 
 ### Tool Invocation Recording
-All tool calls (webhook + MCP + builtin, and `query_knowledge` via `tool_bridge.recorded_tool` on voice) are recorded in `tool_invocations` with input, output, status, latency_ms, and dispatched as `tool.result` events.
+All tool calls (webhook + MCP + builtin, and `query_knowledge` and the `cancel_<name>` tools via `tool_bridge.recorded_tool` on voice) are recorded in `tool_invocations` with input, output, status, latency_ms, and dispatched as `tool.result` events.
+
+A webhook or MCP call stopped while it ran — pipecat cancels its handler: the model's `cancel_<name>`, the caller talking over a sync tool, the call ending — is recorded `cancelled` (`ToolExecutionStatus.CANCELLED`, #504; `tool_cancels.stopped_is_recorded`), output `{"cancelled": true}`. It used to leave no row. The `tool_status` PG enum gained the value in migration `c3e7a9d1f5b8`.
 
 A row belongs to a **voice call** (`call_id`) or a **text session** (`session_id`) — a CHECK enforces exactly one. Read them back with `GET /v1/tools/invocations/{call_id}` or `GET /v1/chat/sessions/{session_id}/tool-invocations`.
 
@@ -2536,14 +2766,14 @@ All Pipecat imports isolated in `orchestrator/`. No other module imports Pipecat
 - `asterisk_serializer.py` — Asterisk chan_websocket raw ulaw ↔ PCM16, `FLUSH_MEDIA` on barge-in
 - `pipeline_factory.py` — Builds pipeline from AgentConfig (providers, VAD, Smart Turn, voicemail)
 - `transport_factory.py` — Creates a carrier media-stream, WebRTC, or WhatsApp transport. `CARRIER_MEDIA` is the one place a call's carrier picks a serializer and rate (see "Carriers")
+- `call_runner.py` — `run_call`: runs every voice call an edge opened (see "Opening and running a call")
 - `call_session.py` — Per-call lifecycle, first message, cleanup
 - `tool_bridge.py` — Registers tools + writes ToolInvocation records
 - `observability.py` — Logs transcripts/events to DB + dispatches webhooks
 - `turn_metrics.py` — one `metrics.turn` call event per turn (STT/LLM/TTS TTFB + user-to-bot latency, and `turn_end_ms` — the caller's silence to the turn's release, which Smart Turn or Flux decides; absent when unmeasured, #204), from pipecat's latency observer; stored, never dispatched, none in an eval (#176). The observer starts a turn on VAD's report that the caller stopped: an S2S agent on `server_vad` (the service decides its turns) gets that from `caller_speech_timer.py`, Silero past the user aggregator whose VAD frames go downstream only, so they time the turn and can start or interrupt nothing — before it, no S2S call recorded a turn (#405). That Silero hears what the service's own VAD may ignore (a cough, a backchannel under gpt-live-1's full duplex), and the agent's next speech then closes a turn that never was — an idle check-in, a delegate's late answer — so an S2S call's p95 can carry outliers cascade's rarely does. Read them with `GET /v1/calls/{id}/events?event_type=metrics.turn`
 - `delegation_events.py` — one `delegation.completed` call event per gpt-live-1 delegation (#247), `{mode, duration_ms, outcome}`, outcome `answered`\|`timed_out`\|`failed`\|`declined`. Stored, never dispatched, none in an eval — like `metrics.turn`. A request gpt-live-1 acknowledged with no event beside it is the one it never delegated. `timed_out` is client mode only (responses mode has no delegation timeout; #243 bounds each function call and the delegate answers past it); a client delegate that said nothing for the caller (no output, or only notes — output not marked `>>`) is `failed` — unless it had just ended the call, which is what it was asked, and reads `answered` (#262). `declined` (no delegate configured, e.g. no tools) is recorded with `mode: client`, the target gpt-live-1 asked for. pipecat 1.13 runs client delegations one at a time; `duration_ms` runs from creation, so a wait behind an earlier one counts. Reads pipecat's private `_finish_delegation` (and `_start_delegation`, `_on_backend_event`), pinned by `test_delegation_completed.py` (ADR-0028). The same subclass holds what the delegate says after ending the call and relays it as one goodbye the hangup gate is armed for — at the delegation's end, or `_GOODBYE_HOLD_SECS` after the first message (#262, see the S2S row) — and voices the idle check-in and reports a delegation running or waiting to the idle guard (#257)
 - `telemetry.py` — OpenTelemetry tracing setup + Pipecat observers (latency/turn/LLM/transcription/startup). See ADR-0010
-- `realtime_appends.py` — carries an appended message (`LLMMessagesAppendFrame`) around the user aggregator on `xai` and `openai` S2S, where pipecat's service answers only the frame itself (#388, #390). `test_pipecat_still_needs_it` fails once pipecat handles it
-- `webrtc_offer.py` — gives every m-line in a browser offer's BUNDLE group the first one's candidates before pipecat reads it (#398): pipecat 1.13's max-bundle peer read the *last* m-line's, a port the browser closes, so a browser that cannot reach the server (a container, a pod) and sends its candidates in the offer never connected. Applied at `/v1/webrtc/connect` and the demo's `/connect`; `test_pipecat_still_needs_it` there too
+- `webrtc_offer.py` (retired by #570: pipecat 1.18 reads a bundled offer's first m-line, as the browser keeps; `test_webrtc_offer.py` pins it, and the rewrite is in git history before #570 if pipecat goes back)
 - `live_control.py` — the call's half of the control channel (#215): the request kinds a live call answers (`message`, `handoff`) and what each does to its pipeline; `CallSession.start()` holds the channel for the call's lifetime
 
 ## Webhook Events
@@ -2586,7 +2816,7 @@ provider_call_id}`. Dispatched only — there is no event log to store it on.
 Stored-only call events — on the call's event log (`GET /v1/calls/{id}/events`),
 never sent to webhook subscribers, none in an eval: `metrics.turn` (#176),
 `delegation.completed` (#247), `avatar.unavailable` (#402, see "Video
-Avatar"), `procedure.step` / `procedure.refused` / `procedure.left` (#443, #448, see "Procedures"),
+Avatar"), `noise_suppression.unavailable` (#573, see "Noise suppression"), `procedure.step` / `procedure.refused` / `procedure.left` (#443, #448, see "Procedures"),
 `voicemail.detected`, and the log's own
 `call.ended` rows (the carrier's: Twilio's `completed`/`busy`/`no-answer`
 status callback, Telnyx's hangup; and the agent's hangup marker, source
@@ -2611,7 +2841,12 @@ instead of an SDP answer. (pipecat's handler logs a callback error and answers
 anyway, which used to connect the browser to a peer with no pipeline behind
 it.) Or a provider pipecat stops using mid-call, like a 401 or an unknown model:
 pipecat then ends the pipeline *gracefully*, so without the event the call read
-as `customer_ended_call`. Either way `call.ended` still goes out.
+as `customer_ended_call`. Either way `call.ended` still goes out. A provider's
+error carries `provider` (`call_session.provider_of`, the vendor whatever the
+stage's subclass is called), and `error` is pipecat's message plus the
+`ErrorFrame`'s exception when the message does not already say it
+(`call_session.frame_error`, #520): Gemini Live gives up with "Max consecutive
+failures (3) reached", the model it could not find only on the exception.
 
 A provider with **no key at any level** is caught before the build
 (`Credentials.missing_keys`, never in an eval since text mode opens no speech
@@ -2638,19 +2873,31 @@ hears `idle_message` ("Are you still there?"), and a second consecutive silence
 ends the call. Speaking again resets the count. Cascade speaks the line through
 TTS; S2S has no TTS stage, so the model is asked to check in and words it
 itself — gpt-live-1 as spoken commentary, since it reads no context after its
-first (#257). On OpenAI Realtime and Grok Voice the check-in is an appended
-message, which pipecat's service answers only when the frame itself reaches it,
-so `orchestrator/realtime_appends.py` carries it around the user aggregator
-(#388, #390); an eval's typed caller turn takes the same path. The timer
+first (#257). Every other S2S service gets the check-in as an appended
+message, which pipecat's user aggregator passes on and the service takes in
+itself (pipecat 1.17); an eval's typed caller turn takes the same path.
+`tests/unit/test_s2s_appends.py` drives it to the session with only the socket
+faked: OpenAI Realtime, Grok Voice and Eleven Realtime send it and ask for a
+reply, Gemini Live completes the turn, Nova Sonic takes it as interactive text.
+On Nova Sonic that is new with 1.17 — its check-in never reached the model on
+1.16, where the context it read carried only function results. The timer
 restarts only when the agent stops speaking, so a
 check-in the model never voices leaves the line silent with no second strike,
 until `max_call_duration_seconds`. A silence while gpt-live-1's delegate is
 still working is not a strike: the caller is waiting on an answer, and pipecat
-holds the timer only for a function call in the call's own pipeline. Like
+holds the timer only for a function call in the call's own pipeline or the
+background work it announces (1.17), which a gpt-live-1 delegation never does
+(`test_delegation_idle_hold.py` fails once it does, and the hold can go) —
+unless the agent has `wait_reassurance` on, whose delegations TurnCall
+announces itself, making that silence user waiting (#506). A
+silence while an async tool runs is **user waiting**, never a strike either,
+on every agent (pipecat's waiting timer, not `on_user_turn_idle`); with
+`wait_reassurance` on the agent may reassure the caller through it (see
+"Tools", #505). Like
 `max_duration_reached` it records a marker event (`call.customer_silent`) and is inferred **above** `assistant_ended` — ending
 the call is how the guard gives up, so without its own branch it would read as
 `assistant_ended_call`. Not to be confused with `silence_timeout_ms`, the VAD
-stop window inside a turn; see CONTEXT.md, "the three timeouts".
+stop window inside a turn; see CONTEXT.md, "the four timeouts".
 
 `max_duration_reached` comes from `max_call_duration_seconds`: a watchdog on the
 `CallSession` records `call.max_duration_reached` and cancels the worker, so the
@@ -2716,12 +2963,12 @@ Key files: `events/emit.py` (the exit point), `events/webhook_delivery.py` (enve
 
 ### Issue tracker
 
-GitHub Issues in `kobikis/turncall`, via the `gh` CLI.
+GitHub Issues in `kobikis/turncall`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
 The five canonical roles under their default names: `needs-triage`, `needs-info`,
-`ready-for-agent`, `ready-for-human`, `wontfix`.
+`ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
 
 ### Committing
 
@@ -2732,4 +2979,10 @@ without a `Signed-off-by:` trailer, and `Co-Authored-By:` does not satisfy it.
 ### Domain docs
 
 Single-context: `CONTEXT.md` and `adr/` at the repo root — not `docs/adr/`, which
-is where the sibling builder repo puts its ADRs.
+is where the sibling builder repo puts its ADRs. See `docs/agents/domain.md`.
+
+### Agent map and Run Recipe
+
+- `docs/agents/agent-map.md`: what the repo is, where things live, commands, what not to touch.
+- `docs/agents/run-recipe.md`: how to boot, seed, health-check and test the app (Postgres + Redis).
+

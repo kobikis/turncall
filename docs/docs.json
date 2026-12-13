@@ -36,7 +36,8 @@
                   "guides/mcp",
                   "guides/integrations",
                   "guides/knowledge-base",
-                  "guides/ambience"
+                  "guides/ambience",
+                  "guides/noise-suppression"
                 ]
               },
               {

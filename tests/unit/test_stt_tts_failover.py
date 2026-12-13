@@ -18,7 +18,6 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSSpeakFrame,
     TTSStoppedFrame,
-    TTSTextFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
@@ -27,8 +26,9 @@ from pipecat.tests.utils import SleepFrame, run_test
 from pipecat.utils.errors import ErrorCategory
 from pydantic import ValidationError
 
-from tests.accepted import refusal
+from tests.accepted import accepted, refusal
 from tests.conftest import creds
+from tests.failover_fakes import FakeTTS, watch_failovers
 from turncall.api.v1.schemas.agents import (
     AgentConfigSchema,
     STTConfigSchema,
@@ -44,6 +44,20 @@ from turncall.orchestrator.pipeline_factory import (
 )
 
 _AUDIO = b"\x00\x01" * 160
+
+
+def _smart_turn_flux(stt: dict) -> dict:
+    """`stt` with its Flux entry handed to Smart Turn (#503)."""
+    flux = {"flux_turns": "smart_turn"}
+    if stt.get("model", "").startswith("flux"):
+        return {**stt, **flux}
+    return {
+        **stt,
+        "failover": [
+            {**entry, **flux} if entry.get("model", "").startswith("flux") else entry
+            for entry in stt["failover"]
+        ],
+    }
 
 
 def _audio() -> InputAudioRawFrame:
@@ -79,51 +93,6 @@ class _FakeSTT(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-class _FakeTTS(FrameProcessor):
-    """Speaks a reply (or a TTSSpeakFrame) as one TTSTextFrame — or, with
-    `fail`, is refused on the first sentence it is asked to say."""
-
-    def __init__(self, fail: ErrorCategory | None = None) -> None:
-        super().__init__()
-        self.fail = fail
-        self.text: list[str] = []
-        self.spoken: list[str] = []
-
-    async def _speak(self, text: str) -> None:
-        if self.fail is not None:
-            await self.push_error("tts refused", category=self.fail)
-            return
-        self.spoken.append(text)
-        await self.push_frame(TTSTextFrame(text, text_type="sentence"))
-
-    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
-        await super().process_frame(frame, direction)
-        if isinstance(frame, LLMTextFrame):
-            self.text.append(frame.text)
-            if frame.text.endswith("."):
-                # A sentence is ready: the first thing a TTS is asked to say.
-                await self._speak("".join(self.text))
-                self.text = []
-            return
-        if isinstance(frame, TTSSpeakFrame):
-            await self._speak(frame.text)
-            return
-        if isinstance(frame, LLMFullResponseEndFrame) and self.text:
-            await self._speak("".join(self.text))
-            self.text = []
-        await self.push_frame(frame, direction)
-
-
-def _watch(group: object) -> list[tuple[str, str, str]]:
-    seen: list[tuple[str, str, str]] = []
-
-    @group.event_handler("on_failover")  # type: ignore[attr-defined]
-    async def _on(_g: object, src: str, dst: str, error: ErrorFrame) -> None:
-        seen.append((src, dst, error.error))
-
-    return seen
-
-
 @pytest.mark.unit
 class TestSTT:
     async def test_the_backup_hears_the_sentence_the_primary_was_refused_on(
@@ -136,7 +105,7 @@ class TestSTT:
                 ("deepgram/nova-3-general", backup),
             ]
         )
-        seen = _watch(group)
+        seen = watch_failovers(group)
 
         down, up = await run_test(
             group,
@@ -230,7 +199,7 @@ class TestSilentSTT:
     async def test_two_silent_turns_move_the_call_and_replay_both(self) -> None:
         backup = _FakeSTT()
         group = FailoverSTT([("deepgram/nova-3-general", _Stalled()), ("b/2", backup)])
-        seen = _watch(group)
+        seen = watch_failovers(group)
 
         down, _up = await run_test(group, frames_to_send=_turns(2, 1))
 
@@ -263,14 +232,14 @@ class TestSilentSTT:
 @pytest.mark.unit
 class TestTTS:
     async def test_the_backup_says_the_whole_reply(self) -> None:
-        backup = _FakeTTS()
+        backup = FakeTTS()
         group = FailoverTTS(
             [
-                ("openai/tts-1", _FakeTTS(ErrorCategory.AUTHENTICATION)),
+                ("openai/tts-1", FakeTTS(ErrorCategory.AUTHENTICATION)),
                 ("deepgram/aura-2-helena-en", backup),
             ]
         )
-        seen = _watch(group)
+        seen = watch_failovers(group)
 
         down, up = await run_test(
             group,
@@ -290,9 +259,9 @@ class TestTTS:
         assert not [f for f in up if isinstance(f, ErrorFrame)]
 
     async def test_a_refused_greeting_is_spoken_by_the_backup(self) -> None:
-        backup = _FakeTTS()
+        backup = FakeTTS()
         group = FailoverTTS(
-            [("a/1", _FakeTTS(ErrorCategory.AUTHENTICATION)), ("b/2", backup)]
+            [("a/1", FakeTTS(ErrorCategory.AUTHENTICATION)), ("b/2", backup)]
         )
         await run_test(group, frames_to_send=[TTSSpeakFrame("Welcome to Nonna's.")])
         assert backup.spoken == ["Welcome to Nonna's."]
@@ -303,7 +272,7 @@ class TestTTS:
         only then the error that writes the service off. The stop must not
         count as the reply having been said."""
 
-        class _Stalled(_FakeTTS):
+        class _Stalled(FakeTTS):
             async def _speak(self, text: str) -> None:
                 await self.push_frame(TTSStoppedFrame())
                 await self.push_error(
@@ -311,7 +280,7 @@ class TestTTS:
                     force_treat_as_permanent=True,
                 )
 
-        backup = _FakeTTS()
+        backup = FakeTTS()
         group = FailoverTTS([("openai/gpt-4o-mini-tts", _Stalled()), ("b/2", backup)])
         await run_test(group, frames_to_send=[TTSSpeakFrame("Welcome to Nonna's.")])
         assert backup.spoken == ["Welcome to Nonna's."]
@@ -319,35 +288,34 @@ class TestTTS:
     async def test_a_stalled_openai_tts_hands_the_greeting_to_the_backup(
         self,
     ) -> None:
-        """End to end through pipecat's own verdict: the real OpenAI service
-        against a server that never answers, as `gpt-4o-mini-tts` did."""
-        from openai import DefaultAsyncHttpxClient, Timeout
-        from pipecat.services.openai.tts import OpenAITTSService
+        """End to end through pipecat's own verdict: the real OpenAI Realtime
+        TTS against a server that never answers, as `gpt-4o-mini-tts` did."""
+        from pipecat.services.openai.tts import OpenAIRealtimeTTSService
+        from websockets.asyncio.server import serve
 
-        async def never(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-            await reader.read()  # answer nothing; done when the client gives up
-            writer.close()
+        async def never(connection) -> None:
+            # Accept the session and answer nothing, as the hung Speech API did.
+            async for _ in connection:
+                pass
 
-        server = await asyncio.start_server(never, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
-        stalled = OpenAITTSService(
-            api_key="sk-test",
-            base_url=f"http://127.0.0.1:{port}/v1",
-            http_client=DefaultAsyncHttpxClient(timeout=Timeout(0.2)),
-            stop_frame_timeout_s=0.1,
-            max_consecutive_zero_audio_contexts=1,
-        )
-        backup = _FakeTTS()
-        group = FailoverTTS([("openai/gpt-4o-mini-tts", stalled), ("b/2", backup)])
-        async with server:
+        async with serve(never, "127.0.0.1", 0) as server:
+            port = next(iter(server.sockets)).getsockname()[1]
+            stalled = OpenAIRealtimeTTSService(
+                api_key="sk-test",
+                base_url=f"ws://127.0.0.1:{port}",
+                stop_frame_timeout_s=0.1,
+                max_consecutive_zero_audio_contexts=1,
+            )
+            backup = FakeTTS()
+            group = FailoverTTS([("openai/realtime", stalled), ("b/2", backup)])
             await run_test(
                 group,
-                frames_to_send=[TTSSpeakFrame("Welcome."), SleepFrame(sleep=0.3)],
+                frames_to_send=[TTSSpeakFrame("Welcome."), SleepFrame(sleep=0.5)],
             )
         assert backup.spoken == ["Welcome."]
 
     async def test_recoverable_error_does_not_switch(self) -> None:
-        primary, backup = _FakeTTS(ErrorCategory.RATE_LIMIT), _FakeTTS()
+        primary, backup = FakeTTS(ErrorCategory.RATE_LIMIT), FakeTTS()
         group = FailoverTTS([("a/1", primary), ("b/2", backup)])
 
         _down, up = await run_test(group, frames_to_send=[TTSSpeakFrame("Hi.")])
@@ -362,8 +330,8 @@ class TestTTS:
 async def test_no_switching_back(group_cls: type) -> None:
     """A failed member is held down even when pipecat would revive it on a
     settings change — so the caller never hears the voice change twice."""
-    primary = _FakeTTS() if group_cls is FailoverTTS else _FakeSTT()
-    backup = _FakeTTS() if group_cls is FailoverTTS else _FakeSTT()
+    primary = FakeTTS() if group_cls is FailoverTTS else _FakeSTT()
+    backup = FakeTTS() if group_cls is FailoverTTS else _FakeSTT()
     group = group_cls([("a/1", primary), ("b/2", backup)])
     await run_test(group, frames_to_send=[])
     await primary.push_error("dead", category=ErrorCategory.AUTHENTICATION)
@@ -405,16 +373,34 @@ class TestValidation:
                 ]
             )
 
-    def test_flux_cannot_share_a_group_with_other_models(self) -> None:
+    def test_flux_owning_the_turn_cannot_share_a_group_with_other_models(
+        self,
+    ) -> None:
         with pytest.raises(ValidationError, match="Flux"):
-            STTConfigSchema(
-                failover=[{"provider": "deepgram", "model": "flux-general-en"}]
+            AgentConfigSchema(
+                stt={
+                    "failover": [{"provider": "deepgram", "model": "flux-general-en"}]
+                },
             )
-        both_flux = STTConfigSchema(
-            model="flux-general-en",
-            failover=[{"provider": "deepgram", "model": "flux-general-multi"}],
+        both_flux = AgentConfigSchema(
+            stt={
+                "model": "flux-general-en",
+                "failover": [{"provider": "deepgram", "model": "flux-general-multi"}],
+            },
         )
-        assert len(both_flux.failover) == 1
+        assert len(both_flux.stt.failover) == 1
+
+    def test_flux_following_smart_turn_shares_a_group(self) -> None:
+        """#503: Smart Turn ends every member's turns, so a Flux outage can
+        fall back to Nova and back the other way."""
+        config = AgentConfigSchema(
+            stt={
+                "model": "flux-general-en",
+                "flux_turns": "smart_turn",
+                "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
+            },
+        )
+        assert config.stt.failover[0].model == "nova-3-general"
 
     def test_survives_ingest_to_domain(self) -> None:
         schema = AgentConfigSchema(
@@ -456,7 +442,7 @@ class TestBuild:
         ]
         assert [tts.label(s) for s in tts.services] == [
             "deepgram/aura-2-helena-en",
-            "openai/tts-1",
+            "openai/gpt-realtime-2.1-mini",
         ]
 
     def test_a_tts_with_a_backup_is_written_off_on_one_silent_reply(self) -> None:
@@ -488,8 +474,8 @@ class TestBuild:
             creds("sk-test"),
         )
         assert alone._max_consecutive_zero_audio_contexts == 3
-        # A request OpenAI never answers gives up in seconds, not 600s.
-        assert alone._client.timeout.read == 10.0
+        # A reply OpenAI never answers is closed in seconds, not left open.
+        assert alone._stop_frame_timeout_s == 10.0
 
     def test_assemblyai_entry_resolves_its_model_from_its_own_language(
         self,
@@ -528,14 +514,47 @@ class TestBuild:
         ],
         ids=["flux-then-nova", "nova-then-flux", "flux-then-openai"],
     )
-    def test_a_mixed_flux_group_never_runs(self, stt: dict) -> None:
+    @pytest.mark.parametrize("smart_turn_detection", [True, False])
+    def test_a_mixed_flux_group_never_runs(
+        self, stt: dict, smart_turn_detection: bool
+    ) -> None:
         """Either direction, and whichever way the config arrived: a stored
         agent is refused at the API (422), a call-init inline agent by agent
-        acceptance at call-init, in the same words (#481)."""
+        acceptance at call-init, in the same words (#481) — while its Flux
+        member owns the turn, whatever `smart_turn_detection` says (#503)."""
+        config = {"stt": stt, "smart_turn_detection": smart_turn_detection}
         with pytest.raises(ValidationError, match="Flux"):
-            STTConfigSchema.model_validate(stt)
-        refused = refusal({"stt": stt})
+            AgentConfigSchema.model_validate(config)
+        refused = refusal(config)
         assert (refused.field, refused.reason) == ("stt.failover", MIXED_FLUX_GROUP)
+
+    @pytest.mark.parametrize(
+        "stt",
+        [
+            {
+                "model": "flux-general-en",
+                "failover": [{"provider": "deepgram", "model": "nova-3-general"}],
+            },
+            {
+                "provider": "deepgram",
+                "failover": [{"provider": "deepgram", "model": "flux-general-en"}],
+            },
+        ],
+        ids=["flux-then-nova", "nova-then-flux"],
+    )
+    def test_a_flux_group_following_smart_turn_builds(self, stt: dict) -> None:
+        """#503: accepted at the API and by acceptance, and every Flux member
+        is built pipeline-driven, so a switch keeps Smart Turn's turns."""
+        from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
+
+        raw = {"stt": _smart_turn_flux(stt)}
+        AgentConfigSchema.model_validate(raw)
+        config = accepted(raw).config
+        group = _create_stt_stage(config, creds(deepgram="dg"), sample_rate=8000)
+        assert isinstance(group, FailoverSTT)
+        flux = [s for s in group.services if isinstance(s, DeepgramFluxSTTService)]
+        assert len(flux) == 1
+        assert flux[0]._vad_force_turn_endpoint
 
     def test_flux_only_group_builds_flux_members(self) -> None:
         from pipecat.services.deepgram.flux.stt import DeepgramFluxSTTService
@@ -581,7 +600,7 @@ async def test_session_records_the_failover(role: str) -> None:
     from turncall.domain.enums import CallEventType
     from turncall.orchestrator.call_session import CallSession
 
-    cls, fake = (FailoverSTT, _FakeSTT) if role == "stt" else (FailoverTTS, _FakeTTS)
+    cls, fake = (FailoverSTT, _FakeSTT) if role == "stt" else (FailoverTTS, FakeTTS)
     group = cls([("a/1", fake()), ("b/2", fake())])
     cs = CallSession(
         call_context=MagicMock(is_eval=False),

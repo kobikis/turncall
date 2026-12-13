@@ -17,12 +17,14 @@ from types import SimpleNamespace
 
 def failure(**over):
     return SimpleNamespace(
-        turn_index=2,
-        expectation_index=0,
-        event_name="function_call",
-        kind="missing_function_call",
-        reason="expected transfer_call, got none",
-        **over,
+        **{
+            "turn_index": 2,
+            "expectation_index": 0,
+            "event_name": "function_call",
+            "kind": "missing_function_call",
+            "reason": "expected transfer_call, got none",
+            **over,
+        }
     )
 
 
@@ -74,7 +76,7 @@ def metric_score(name="politeness", *, score=1.0, passed=True, min_score=1.0, **
         name=name,
         score=score,
         passed=passed,
-        reason="every turn passed" if passed else "turn 2 was curt",
+        reason=over.pop("reason", "every turn passed" if passed else "turn 2 was curt"),
         min_score=min_score,
         verdicts=over.pop("verdicts", []),
         value=over.pop("value", None),

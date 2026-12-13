@@ -286,6 +286,7 @@ class TestARefusedKeyIsNamed:
         call = _make_call_session(uuid4())
         seen = SimpleNamespace(
             error=frame.error,
+            exception=frame.exception,
             fatal=frame.fatal,
             processor=service,
             category=frame.category,

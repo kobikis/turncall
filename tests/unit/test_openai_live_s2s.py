@@ -32,9 +32,14 @@ def _config(**s2s_kwargs: object) -> AgentConfig:
 
 @pytest.mark.unit
 class TestModelAndVoice:
-    def test_defaults_to_gpt_live_1(self) -> None:
-        """S2SConfig's default model is Realtime's, so it is swapped."""
+    def test_defaults_to_gpt_live_1_1(self) -> None:
+        """S2SConfig's default model is Realtime's, so it is swapped (#500)."""
         svc = create_s2s_service(_config(), creds("sk-test"))
+        assert svc._settings.model == "gpt-live-1.1"
+
+    def test_a_named_gpt_live_1_keeps_it(self) -> None:
+        """An agent tuned on gpt-live-1 is not moved by the new default."""
+        svc = create_s2s_service(_config(model="gpt-live-1"), creds("sk-test"))
         assert svc._settings.model == "gpt-live-1"
 
     def test_explicit_model_is_left_alone(self) -> None:

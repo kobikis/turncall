@@ -14,14 +14,14 @@ import dataclasses
 import json
 import time
 import weakref
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 from loguru import logger
 
-from turncall.domain.enums import ToolExecutionMode
+from turncall.domain.enums import ToolExecutionMode, ToolExecutionStatus
 from turncall.domain.models import BUILTIN_TOOL_NAMES, ToolDefinition
 from turncall.domain.procedures import MOVE_TO_STEP
 from turncall.orchestrator.handoff_acceptance import (
@@ -30,11 +30,17 @@ from turncall.orchestrator.handoff_acceptance import (
     not_prepared,
     not_prepared_result,
 )
+from turncall.orchestrator.llm_failover import failover_members
 from turncall.orchestrator.procedure_escalation import run_move
 from turncall.orchestrator.procedures import (
     leave_procedures,
     running_procedures,
     with_step_followup,
+)
+from turncall.orchestrator.tool_cancels import (
+    CANCELLED_RESULT,
+    record_cancels,
+    stopped_is_recorded,
 )
 from turncall.services import call_control
 from turncall.services.skills import LOAD_SKILL
@@ -42,7 +48,7 @@ from turncall.services.template_renderer import (
     prepend_knowledge_context,
     render_agent_config,
 )
-from turncall.services.tool_mocks import intercept
+from turncall.services.tool_mocks import APPLIED, intercept
 from turncall.services.tool_webhook import (
     invocation_record,
     post_tool_webhook,
@@ -74,9 +80,12 @@ async def _log_tool_result(
     args: dict[str, Any],
     result: str,
     latency_ms: int | None = None,
+    *,
+    status: ToolExecutionStatus | None = None,
 ) -> None:
     """Persist the tool invocation + call event and dispatch tool.result to
-    webhook subscribers. Runs in the background; failures are logged, not raised."""
+    webhook subscribers. Runs in the background; failures are logged, not raised.
+    `status` when the result cannot say it: a call stopped while it ran."""
     try:
         from turncall.domain.enums import CallEventType
         from turncall.events.emit import emit_call_event, redact
@@ -89,7 +98,7 @@ async def _log_tool_result(
             {"tool_name": function_name, "arguments": args, "result": result},
             sessions=call_context.session_factory,
         )
-        status, input_json, output_json = await invocation_record(
+        read_status, input_json, output_json = await invocation_record(
             call_context.project_id,
             args,
             result,
@@ -101,7 +110,7 @@ async def _log_tool_result(
                 call_id=call_context.call_id,
                 tool_name=function_name,
                 input_json=input_json,
-                status=status,
+                status=status or read_status,
                 output_json=output_json,
                 latency_ms=latency_ms,
             )
@@ -115,6 +124,33 @@ async def _log_tool_result(
             )
     except Exception:
         logger.exception("tool_event_log_error")
+
+
+def _record_stopped(
+    call_context: CallContext,
+    function_name: str,
+    args: dict[str, Any],
+    started: float,
+) -> Callable[[], None]:
+    """What a webhook or MCP call stopped while it ran leaves (#504): a
+    `cancelled` row, off the critical path (`tool_cancels`)."""
+
+    def record() -> None:
+        if not call_context.records:
+            return
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        _spawn(
+            _log_tool_result(
+                call_context,
+                function_name,
+                args,
+                CANCELLED_RESULT,
+                latency_ms,
+                status=ToolExecutionStatus.CANCELLED,
+            )
+        )
+
+    return record
 
 
 async def _execute_webhook_tool(
@@ -241,33 +277,54 @@ def recorded_tool(name: str, handler: Any, call_context: CallContext) -> Any:
     and mocked in an eval like them (#71). Without it a knowledge search on a
     call left no trace anywhere but an LLM trace span, and read as the agent
     never having looked."""
+    return _recorded(handler, call_context, named=lambda _params: name, mocked=True)
+
+
+def recorded_cancel_tool(handler: Any, call_context: CallContext) -> Any:
+    """Pipecat's handler for every `cancel_<name>` tool (#504), recorded like
+    `recorded_tool` under the name the model called. Never mocked: an eval runs
+    it and records it `applied`, as `load_skill` and `move_to_step`, since a
+    cancel changes only the call under test."""
+    return _recorded(
+        handler, call_context, named=lambda params: params.function_name, mocked=False
+    )
+
+
+def _recorded(
+    handler: Any, call_context: CallContext, *, named: Any, mocked: bool
+) -> Any:
+    """`handler` logged and recorded; `named(params)` is the tool's name, and
+    `mocked` whether an eval's mocks may answer it."""
 
     async def run(params: Any) -> None:
+        tool = named(params)
         logger.info(
             "Tool called: {tool} for call {call_id}",
-            tool=name,
+            tool=tool,
             call_id=str(call_context.call_id),
         )
         args = dict(params.arguments)
-        followed_params = _with_followup(params, call_context, name)
+        followed_params = _with_followup(params, call_context, tool)
         # Ahead of the search, as `register_tools` does: under `mock_only` an
         # unmocked search is refused, never run against the real knowledge base.
-        mocked = intercept(call_context.tool_mocks, name, args)
-        if mocked is not None:
-            await followed_params.result_callback(mocked)
+        mock = intercept(call_context.tool_mocks, tool, args) if mocked else None
+        if mock is not None:
+            await followed_params.result_callback(mock)
             return
         started = time.perf_counter()
 
         async def deliver(result: Any, *rest: Any, **kwargs: Any) -> None:
             await followed_params.result_callback(result, *rest, **kwargs)
             text = tool_text(result)
-            if call_context.tool_mocks is not None:
+            if call_context.tool_mocks is not None and not mocked:
+                call_context.tool_mocks.record(tool, args, text, outcome=APPLIED)
+            elif call_context.tool_mocks is not None:
                 # A `live` eval: the search really ran, and the run says so.
-                call_context.tool_mocks.ran(name, args, text)
+                call_context.tool_mocks.ran(tool, args, text)
             if not call_context.records:
                 return  # no `calls` row behind an eval (ADR-0018) or the demo
             latency_ms = int((time.perf_counter() - started) * 1000)
-            _spawn(_log_tool_result(call_context, name, args, text, latency_ms))
+            _spawn(_log_tool_result(call_context, tool, args, text, latency_ms))
 
         await handler(dataclasses.replace(params, result_callback=deliver))
 
@@ -693,7 +750,7 @@ def drop_config_tools(llm: Any, *, keep: Sequence[ToolDefinition]) -> None:
     """
     kept = {t.name for t in keep}
     gone = _CONFIG_TOOLS.get(llm, frozenset()) - kept
-    for member in getattr(llm, "llms", None) or [llm]:
+    for member in failover_members(llm):
         for name in gone:
             if member.has_function(name):
                 member.unregister_function(name)
@@ -817,9 +874,15 @@ def _register_single_tool(
             and call_context.mcp_manager is not None
             and call_context.mcp_manager.is_mcp_tool(function_name)
         ):
-            result = await call_context.mcp_manager.call_tool(function_name, args)
+            result = await stopped_is_recorded(
+                call_context.mcp_manager.call_tool(function_name, args),
+                _record_stopped(call_context, function_name, args, started),
+            )
         else:
-            result = await _execute_webhook_tool(tool_def, args, call_context)
+            result = await stopped_is_recorded(
+                _execute_webhook_tool(tool_def, args, call_context),
+                _record_stopped(call_context, function_name, args, started),
+            )
 
         # Hand the result back to the LLM immediately — the model is waiting on
         # this to continue speaking. The invocation record + tool.result webhook
@@ -849,8 +912,15 @@ def _register_single_tool(
     # cancel_on_interruption=False, and its own _function_is_async() reads the
     # same flag back. Sync stays the default — a built-in acting on the call
     # itself must not survive the caller changing their mind.
+    is_async = tool_def.execution_mode == ToolExecutionMode.ASYNC
+    # `cancellable` (#504): pipecat offers `cancel_<name>` while a call runs.
+    # Acceptance refuses it on a sync tool; pipecat would only warn.
+    cancellable = is_async and tool_def.cancellable
+    if cancellable:
+        record_cancels(llm, lambda cancel: recorded_cancel_tool(cancel, call_context))
     llm.register_function(
         tool_def.name,
         handler,
-        cancel_on_interruption=tool_def.execution_mode != ToolExecutionMode.ASYNC,
+        cancel_on_interruption=not is_async,
+        cancellable_by_llm=cancellable,
     )

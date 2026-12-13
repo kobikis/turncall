@@ -23,7 +23,7 @@ from typing import Any
 
 from loguru import logger
 
-from turncall.domain.models import BUILTIN_TOOL_NAMES, SkillRef
+from turncall.domain.models import BUILTIN_TOOL_NAMES, SkillRef, ToolDefinition
 from turncall.evals.targets import ResolvedTarget
 from turncall.orchestrator.config_warnings import skills_on_s2s_warning
 from turncall.services.skills import (
@@ -58,9 +58,14 @@ class RunSkills:
         return {**resolved_config, RESOLVED_SKILLS: resolution_entries(self.available)}
 
     @property
+    def tools(self) -> tuple[ToolDefinition, ...]:
+        """Every tool a loaded skill can bring."""
+        return tuple(t for s in self.available for t in s.tools)
+
+    @property
     def tool_names(self) -> set[str]:
         """Every tool a loaded skill can bring: a mock may name any of them."""
-        return {t.name for s in self.available for t in s.tools}
+        return {t.name for t in self.tools}
 
 
 async def resolve_run_skills(session: Any, target: ResolvedTarget) -> RunSkills:
