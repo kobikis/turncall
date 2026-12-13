@@ -474,7 +474,8 @@ async def test_a_webrtc_call_holds_its_slot_until_it_ends(monkeypatch, redis_env
     once the agent ends it the slot is free again."""
     from aiortc import RTCPeerConnection, RTCSessionDescription
 
-    from tests.integration.test_demo_call import Mic
+    from tests.harness.stubs import tone
+    from tests.harness.webrtc_mic import RATE, Mic
 
     monkeypatch.setenv("WEBRTC_ICE_SERVERS", "[]")
     async with run_app(
@@ -501,7 +502,7 @@ async def test_a_webrtc_call_holds_its_slot_until_it_ends(monkeypatch, redis_env
                 "/v1/webrtc/connect",
                 json={"sdp": "v=0", "type": "offer", "agent_id": agent_id},
             )
-            mic.say()
+            mic.play(tone(400, RATE))
             ended = await app.sink.wait_for("call.ended")
             # The agent ended the call; the browser has not hung up yet.
             free_after = await limits.claim_live_call(

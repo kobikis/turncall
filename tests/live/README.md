@@ -32,6 +32,8 @@ Each file names the gap it closes, from the open-items list:
 | `test_live_assemblyai.py` | AssemblyAI's default models are served, it still refuses >100 keyterms, and an agent on it hears an audio-mode caller |
 | `test_live_deepgram_flux.py` | a Flux agent completes a call, and its turn latency against Nova-3 + Smart Turn (#204); a Flux agent following Smart Turn completes one, every turn measured (#503) |
 | `test_live_llm_defaults.py` | the same for LLM house models, and that the old default still 404s |
+| `test_live_webrtc_nonna.py` | a real WebRTC call (aiortc peer) to Nonna Receptionist on the running local stack, cascade (through the builder backend's call-init) and S2S (OpenAI Realtime, inline from the test's own call-init): opening hours, the menu from its KB (the sushi check), a reservation up to the read-back. Needs `TURNCALL_API_KEY` + `NONNA_CALL_INIT_SECRET` |
+| `test_live_webrtc_nonna_procedures.py` | the same, to Nonna Procedures (cascade and S2S): a booking up to the read-back, held to her `table_reservation` procedure's path on cascade, and the menu through her `nonna_menu_guide` skill. Needs `NONNA_PROCEDURES_API_KEY` and `NONNA_PROCEDURES_CALL_INIT_SECRET` |
 
-They are not a substitute for a real phone call. Nothing here carries audio over
-a carrier, so transport-level faults still need a human with a handset.
+They are not a substitute for a real phone call. Only the WebRTC test carries
+audio over a peer connection, and nothing here carries it over a carrier, so transport-level faults still need a human with a handset.
