@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import audioop
-import fractions
 import itertools
 import json
 import time
@@ -25,55 +24,10 @@ from loguru import logger
 
 from tests.harness.app import HARNESS_AGENT
 from tests.harness.stubs import Script, ToolCall, install_stub_providers, tone
+from tests.harness.webrtc_mic import RATE, Mic
 
-RATE = 48000
-FRAME = RATE // 50  # 20 ms
 GREETING = "Hello from the demo."
 GOODBYE = "Goodbye then."
-
-
-class Mic:
-    """The caller's microphone: silence, or a tone after `say`."""
-
-    def __init__(self) -> None:
-        from aiortc import MediaStreamTrack
-
-        mic = self
-
-        class Track(MediaStreamTrack):
-            kind = "audio"
-
-            async def recv(self):  # type: ignore[override]
-                return await mic.next_frame()
-
-        self.track = Track()
-        self._pending = b""
-        self._pts = 0
-        self._started: float | None = None
-
-    def say(self, ms: int = 400) -> None:
-        self._pending += tone(ms, RATE)
-
-    async def next_frame(self):
-        from av import AudioFrame
-
-        if self._started is None:
-            self._started = time.monotonic()
-        # Paced in real time, as a microphone is.
-        due = self._started + self._pts / RATE
-        await asyncio.sleep(max(0.0, due - time.monotonic()))
-        chunk, self._pending = self._pending[: FRAME * 2], self._pending[FRAME * 2 :]
-        chunk = chunk.ljust(FRAME * 2, b"\0")
-        frame = AudioFrame.from_ndarray(
-            np.frombuffer(chunk, dtype=np.int16).reshape(1, -1),
-            format="s16",
-            layout="mono",
-        )
-        frame.sample_rate = RATE
-        frame.pts = self._pts
-        frame.time_base = fractions.Fraction(1, RATE)
-        self._pts += FRAME
-        return frame
 
 
 class Ear:
@@ -199,7 +153,7 @@ async def test_a_demo_call_runs_and_ends_with_no_platform(
 
         # Spoken once the browser is connected, not into the void before it.
         await ear.wait_for(1)
-        mic.say()
+        mic.play(tone(400, RATE))
         await ear.wait_for(2)  # the goodbye, after end_call
 
         assert await _until_idle(http), "the call never ended"
