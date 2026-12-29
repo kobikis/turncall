@@ -421,3 +421,7 @@ platform's judge and persona, all unset by default (#119).
 - `orchestrator/transport_factory.py` — `create_eval_transport(websocket, flags)`
 - `api/v1/evals.py`, `storage/repositories/eval_repo.py`
 - See `adr/0018-eval-transport-bridge-and-worker.md`
+
+## Lesson: Verifier on turncall: a stub TTS must keep the factory's text transforms
+
+On kobikis/turncall, `tests/harness/stubs.install_stub_providers` replaces `pipeline_factory._create_tts_service`, and the stage-direction and markdown transforms are passed into the real TTS constructor (`_tts_text_transforms`). A Verifier stub that subclasses `StubTTS` without passing `text_transforms=pipeline_factory._tts_text_transforms(<ServiceClass>, config)` sees narration reach the voice and would report a false failure. To test what a voice receives, subclass `StubTTS`, set `expression_adapter_class` from the real service, and pass the factory's transforms. Also set a dummy provider key env var (e.g. CARTESIA_API_KEY), or the call refuses with MissingProviderKeyError.
