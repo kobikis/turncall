@@ -497,6 +497,11 @@ class AgentConfig(DomainModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     tts: TTSConfig = Field(default_factory=TTSConfig)
     language: str = "en"
+    # Pipecat's expressive conversation (#582): the LLM writes expression tags
+    # that a capable voice performs. Cascade voice calls only; S2S and the text
+    # channels never act on it. A voice that cannot perform them is a warning
+    # (`orchestrator/config_warnings`), never a refusal.
+    expressive_conversation: bool = False
     tools: list[ToolDefinition] = Field(default_factory=list)
     mcp_servers: list[MCPServerConfig] = Field(default_factory=list)
     guardrails: dict[str, Any] = Field(default_factory=dict)

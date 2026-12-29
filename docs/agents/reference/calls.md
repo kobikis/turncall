@@ -57,6 +57,18 @@ writer (`services/call_start`). What each
 step does is tested through the modules (`tests/integration/test_call_opening.py`,
 `test_run_call.py`, `test_outbound_opening.py`, `test_whatsapp_voice_opening.py`).
 
+### Expressive conversation
+
+`call_session.pipeline_params(pipeline_mode, expressive_conversation)` builds
+every call's `PipelineParams`: metrics on, and
+`enable_expressive_conversation` only when the agent's
+`expressive_conversation` is on **and** the call is cascade. `build_call_session`
+passes the agent's setting; an S2S call gets the `expressive_ignored_on_s2s`
+warning at save and nothing on the call. The field is part of the agent config,
+so it travels with it: a stored agent's `config_blob` (one without the key reads
+as off, no migration), published versions, call-init and inline agents, and the
+demo's file agents. Its voice warnings are in `providers.md`.
+
 ## Pre-Call Initialization (call-init)
 
 Dynamic agent resolution before the pipeline starts. Works on all transports.

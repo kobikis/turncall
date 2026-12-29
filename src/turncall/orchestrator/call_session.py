@@ -73,6 +73,26 @@ async def run_until_pipeline_done(runner: WorkerRunner, worker: PipelineWorker) 
         await asyncio.gather(run, finished, return_exceptions=True)
 
 
+def pipeline_params(
+    pipeline_mode: str, expressive_conversation: bool
+) -> PipelineParams:
+    """The pipeline params of a call. Metrics on so TTS/processing timing is
+    visible: the event-loop stalls behind mid-word audio cut-outs show there,
+    and the trace spans' TTFB/token attributes read them.
+
+    Expressive conversation (#582) on a cascade call only: a realtime model
+    speaks for itself, with no TTS stage to perform the tags, so on S2S the
+    setting is the `expressive_ignored_on_s2s` warning and nothing else.
+    """
+    return PipelineParams(
+        enable_metrics=True,
+        enable_usage_metrics=True,
+        enable_expressive_conversation=(
+            expressive_conversation and pipeline_mode == "cascade"
+        ),
+    )
+
+
 class CallSession:
     """Manages the lifecycle of a single voice call's Pipecat pipeline.
 
@@ -91,6 +111,7 @@ class CallSession:
         s2s_provider: str | None = None,
         max_call_duration_seconds: int | None = None,
         idle_message: str = "",
+        expressive_conversation: bool = False,
     ) -> None:
         self._call_context = call_context
         self._transport = transport
@@ -100,6 +121,7 @@ class CallSession:
         self._s2s_provider = s2s_provider
         self._max_call_duration_seconds = max_call_duration_seconds
         self._idle_message = idle_message
+        self._expressive_conversation = expressive_conversation
         self._idle_strikes = 0
         self._task: PipelineWorker | None = None
         self._runner: WorkerRunner | None = None
@@ -218,7 +240,7 @@ class CallSession:
         ]
         self._task = PipelineWorker(
             self._pipeline,
-            params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
+            params=pipeline_params(self._pipeline_mode, self._expressive_conversation),
             observers=observers,
             # Pipecat 1.8 stops using an STT/TTS/LLM that can no longer work (bad
             # key, unknown model/voice, dead socket) instead of retrying per chunk.

@@ -21,6 +21,35 @@ TurnCall's own direct dependency. The metrics flags (`enable_metrics`,
 `enable_usage_metrics`) and Gemini Live's model (`gemini-3.8-live`) are set
 explicitly, so 1.19's new defaults for both don't reach a call.
 
+## Expressive conversation (`expressive_conversation`, #582)
+
+A top-level agent setting, off by default. On a **cascade** agent it builds
+the call with Pipecat's expressive conversation
+(`PipelineParams(enable_expressive_conversation=True)`, in
+`call_session.pipeline_params`): the LLM writes expression tags and a capable
+voice performs them. S2S never turns it on (no TTS stage), and SMS, Chat and
+WhatsApp text never read it.
+
+Whether a voice can perform the tags is asked of Pipecat's own expression
+adapter for that entry's provider and the model it runs, never a TurnCall list
+(`config_warnings._can_express`): `capabilities()` of the service's
+`expression_adapter_class`, and for ElevenLabs, whose rule is per model, the
+adapter `ElevenLabsHttpTTSService` returns for that model (audio tags on
+`eleven_v3`/`eleven_v4`). On 1.19 only Cartesia and ElevenLabs v3/v4 can;
+Deepgram, OpenAI Realtime TTS, xAI and ElevenLabs Flash v2.5 (the default)
+cannot. Note that TurnCall builds ElevenLabs with the WebSocket
+`ElevenLabsTTSService`, whose adapter performs nothing on any model and which
+Pipecat says doesn't serve v3/v4: the warning follows the model's capability,
+the call-side build for v3/v4 is not this setting's yet.
+
+The agent response warns, and the save is never refused (no 422):
+
+| Code | When |
+|------|------|
+| `voice_cannot_express` | setting on, cascade: one per `tts` / `tts.failover[i]` entry that can't perform tags, naming the entry, provider and model. ElevenLabs's says only `eleven_v3`/`eleven_v4` can. That voice speaks only the words |
+| `cartesia_emotions_english_only` | setting on, cascade, a Cartesia entry and an agent `language` that isn't English (`en`, `en-*`) |
+| `expressive_ignored_on_s2s` | setting on with `pipeline_mode: "s2s"` |
+
 ## Project credentials
 
 A project's own provider keys (ADR-0020), one per provider **account** — the

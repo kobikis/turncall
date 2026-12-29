@@ -26,7 +26,7 @@ response validator the way `EvalScenarioResponse` calls `assertion_warnings`
 import re
 from collections.abc import Collection
 from datetime import date
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -61,6 +61,9 @@ def config_warnings(
                 _readability_warning(config),
                 knowledge_mode_warning(config, kb_modes),
                 skills_on_s2s_warning(config),
+                expressive_on_s2s_warning(config),
+                *voice_cannot_express_warnings(config),
+                cartesia_not_english_warning(config),
                 procedures_on_s2s_warning(config),
                 keyterms_on_s2s_warning(config),
                 flux_turns_on_s2s_warning(config),
@@ -126,6 +129,117 @@ def skills_on_s2s_warning(config: AgentConfig) -> dict[str, Any] | None:
         "skills": names,
         "provider": config.s2s.provider,
     }
+
+
+def expressive_on_s2s_warning(config: AgentConfig) -> dict[str, Any] | None:
+    """`expressive_conversation` on an S2S agent (#582), whose call never
+    turns it on: a realtime model speaks for itself, with no TTS stage to
+    perform the tags. `call_session.pipeline_params` goes by exactly this rule.
+    """
+    if config.pipeline_mode != "s2s" or not config.expressive_conversation:
+        return None
+    return {
+        "code": "expressive_ignored_on_s2s",
+        "message": (
+            "expressive_conversation is ignored on this S2S agent "
+            f"({config.s2s.provider}): a realtime model speaks for itself, with "
+            "no TTS stage to perform expression tags. Use "
+            "pipeline_mode='cascade' for an expressive conversation."
+        ),
+        "provider": config.s2s.provider,
+    }
+
+
+def voice_cannot_express_warnings(config: AgentConfig) -> list[dict[str, Any]]:
+    """Each cascade voice that cannot perform expression tags (#582), with
+    `expressive_conversation` on: that voice speaks only the words.
+
+    Asked of pipecat's own expression adapter for the entry's provider and the
+    model it runs, never a TurnCall list, so a voice pipecat learns to express
+    is recognised with no change here. A provider this does not know is quiet:
+    `TTSConfigSchema` is what refuses one.
+    """
+    if config.pipeline_mode != "cascade" or not config.expressive_conversation:
+        return []
+    warnings = []
+    for field, entry in _tts_entries(config):
+        model = _tts_that_runs(config.model_copy(update={"tts": entry}))
+        if _can_express(entry.provider, model) is not False:
+            continue
+        hint = (
+            " Only eleven_v3 and eleven_v4 can perform them."
+            if entry.provider == "elevenlabs"
+            else ""
+        )
+        warnings.append(
+            {
+                "code": "voice_cannot_express",
+                "message": (
+                    f"{field} ({entry.provider}, {model}) cannot perform "
+                    "expression tags, so with expressive_conversation on it "
+                    f"speaks only the words.{hint}"
+                ),
+                "field": field,
+                "provider": entry.provider,
+                "model": model,
+            }
+        )
+    return warnings
+
+
+def cartesia_not_english_warning(config: AgentConfig) -> dict[str, Any] | None:
+    """A Cartesia voice on a non-English agent with `expressive_conversation`
+    on (#582): Cartesia performs its emotions in English only, as pipecat's
+    `CartesiaExpressionAdapter` says."""
+    if config.pipeline_mode != "cascade" or not config.expressive_conversation:
+        return None
+    language = config.language
+    if language.lower().split("-")[0] == "en":
+        return None
+    fields = [f for f, entry in _tts_entries(config) if entry.provider == "cartesia"]
+    if not fields:
+        return None
+    return {
+        "code": "cartesia_emotions_english_only",
+        "message": (
+            f"{', '.join(fields)} (cartesia): Cartesia's emotions work in "
+            f"English only, so on this agent's language ({language}) its "
+            "voice keeps a neutral delivery."
+        ),
+        "fields": fields,
+        "language": language,
+    }
+
+
+def _tts_entries(config: AgentConfig) -> list[tuple[str, Any]]:
+    return [
+        ("tts", config.tts),
+        *((f"tts.failover[{i}]", entry) for i, entry in enumerate(config.tts.failover)),
+    ]
+
+
+def _can_express(provider: str, model: str | None) -> bool | None:
+    """Whether pipecat's expression adapter for this voice performs anything.
+
+    ElevenLabs decides by model, on the service instance: pipecat's HTTP
+    service carries that rule (audio tags on `eleven_v3`/`eleven_v4`), so it
+    is the one asked. Building it opens no connection. None for a provider
+    this does not know.
+    """
+    if provider == "elevenlabs":
+        from pipecat.services.elevenlabs.tts import ElevenLabsHttpTTSService
+
+        service = ElevenLabsHttpTTSService(
+            api_key="unused",
+            # Read only by a synthesis request, which this never makes.
+            aiohttp_session=cast(Any, None),
+            settings=ElevenLabsHttpTTSService.Settings(model=model),
+        )
+        return service.get_expression_adapter().capabilities() is not None
+    service_cls = _tts_service_class(provider)
+    if service_cls is None:
+        return None
+    return service_cls.expression_adapter_class().capabilities() is not None
 
 
 def procedures_on_s2s_warning(config: AgentConfig) -> dict[str, Any] | None:
