@@ -18,6 +18,7 @@ from pipecat.audio.mixers.base_audio_mixer import BaseAudioMixer
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    Frame,
     OutputAudioRawFrame,
     SpeechOutputAudioRawFrame,
 )
@@ -43,7 +44,7 @@ class _Line(BaseOutputTransport):
         await super().start(frame)
         await self.set_transport_ready(frame)
 
-    async def write_frame(self, frame):  # type: ignore[no-untyped-def]
+    async def write_frame(self, frame: Frame) -> bool:
         # pipecat 1.19: every frame is written here (write_audio_frame is
         # deprecated); only audio takes playing time.
         if isinstance(frame, OutputAudioRawFrame):
