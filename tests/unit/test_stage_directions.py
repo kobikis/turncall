@@ -161,11 +161,24 @@ def test_voice_tags_come_out(text, plain):
         ("[end_call()]", ""),
         ("See note [1], ask [Your Name].", "See note , ask ."),
         ("Nothing to strip here.", "Nothing to strip here."),
+        # The aggregator does not end a sentence at "Dr.", so the voice drops
+        # the whole starred sentence.
+        ("*Calling Dr. Smith now.* Bye.", "Bye."),
     ],
 )
 def test_the_transcript_leaves_out_the_narration_the_voice_never_spoke(text, heard):
     """#594: the transcript holds what the TTS transform lets the voice say."""
     assert strip_voice_tags(text) == heard
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "text",
+    ["Hi there.\n\nHow can I help?", "Sure.  Next thing.", "1. Bread.\n2. Milk."],
+)
+def test_a_reply_without_narration_keeps_its_spacing_in_the_transcript(text):
+    """Paragraph breaks and spacing survive when there is nothing to drop."""
+    assert strip_voice_tags(text) == text
 
 
 @pytest.mark.unit

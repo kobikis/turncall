@@ -40,6 +40,7 @@ the voice tags, they never reach the transcript.
 
 import re
 
+from pipecat.utils.string import match_endofsentence
 from pipecat.utils.text.base_text_aggregator import TextType
 from pipecat.utils.text.transforms.text_transform import TextTransform
 
@@ -63,8 +64,6 @@ _AUDIO_TAG = re.compile(r"\[(?:[A-Za-z][a-z]*|[a-z]+(?: [a-z]+)+)\]")
 _EXPRESSION_SPAN = re.compile(r"<<[^<>:\n]+:\s*([^<>\n]*?)\s*>>")
 _STRESS = re.compile(r"\^\^([^\n]+?)\^\^")
 _EXPRESSION_TAG = re.compile(r"\[\[[^\[\]\n]+\]\]|<<[^<>\n]+>>")
-# Where the TTS aggregator ends a sentence: after its punctuation and a space.
-_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
 def _tidy(original: str, stripped: str) -> str:
@@ -82,13 +81,32 @@ def _without_provider_tags(text: str) -> str:
     return _AUDIO_TAG.sub("", _VOICE_TAG.sub("", text))
 
 
+def _sentences(text: str) -> list[str]:
+    """`text` cut where the TTS aggregator cuts it, with pipecat's own
+    end-of-sentence matcher (so not at "Dr."); each piece keeps the spacing
+    before it, so joining them gives `text` back."""
+    pieces: list[str] = []
+    rest = text
+    while rest.strip():
+        end = match_endofsentence(rest)
+        if not end or not rest[end:].strip():
+            break
+        pieces.append(rest[:end])
+        rest = rest[end:]
+    return [*pieces, rest] if rest else pieces
+
+
 def _without_narration(text: str) -> str:
     """`strip_stage_directions` over a whole reply, a sentence at a time as
     the TTS aggregator hands them to it: across sentences, a starred
     sentence's pattern would run from one sentence's emphasis to the next
-    one's opening star."""
-    sentences = _SENTENCE_END.split(text)
-    return " ".join(s for s in map(strip_stage_directions, sentences) if s)
+    one's opening star. A reply with no narration comes back untouched,
+    paragraph breaks included."""
+    sentences = _sentences(text)
+    heard = [strip_stage_directions(s.strip()) for s in sentences]
+    if heard == [s.strip() for s in sentences]:
+        return text
+    return " ".join(s for s in heard if s)
 
 
 def strip_voice_tags(text: str, *, narration_spoken: bool = False) -> str:

@@ -46,7 +46,8 @@ and is not part of this repository's history.
   `call.ended` payload's `transcript` or the post-call analysis input. Before,
   they were recorded as written. On a cascade voice that includes any bracketed
   text (`[1]`, `[end_call()]`), since the voice drops it too. S2S transcripts
-  are unchanged: there the model speaks what it writes.
+  are unchanged: there the model speaks what it writes. A reply with no
+  narration is recorded exactly as before, paragraph breaks included.
 
 - **Pipecat 1.19** (#581, ADR-0038). `pipecat-ai` is pinned
   `>=1.19.0,<1.20.0`, also in the `evals-audio` and `evals-jev` extras. The
