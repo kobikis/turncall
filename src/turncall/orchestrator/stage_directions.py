@@ -32,6 +32,8 @@ also measured); `[1]` or `[Your Name]` is not. A tool call written out as text
 """
 
 import re
+from collections.abc import Callable
+from typing import Literal, get_args
 
 from pipecat.utils.text.base_text_aggregator import TextType
 from pipecat.utils.text.transforms.text_transform import TextTransform
@@ -48,6 +50,13 @@ _CLOSE_AT_START = re.compile(r"^\s*(\*(?!\S)|[^\[]*\])")
 _VOICE_TAG = re.compile(r"<\s*/?\s*(?:emotion|speed|volume|break|spell)\b[^>]*>", re.I)
 # Eleven Realtime's tags, as they arrive in its transcript.
 _AUDIO_TAG = re.compile(r"\[(?:[A-Za-z][a-z]*|[a-z]+(?: [a-z]+)+)\]")
+# Expressive conversation's expression tags, pipecat's syntax
+# (`pipecat.expressive.formatter`): a `[[sound]]` or `[[pause N]]`, a
+# `<<delivery>>`, and the `^^` around stressed words. A `<<delivery: words>>`
+# span keeps its words.
+_EXPRESSION_SPAN = re.compile(r"<<[^<>:\n]+:\s*([^<>\n]*?)\s*>>")
+_EXPRESSION_SPAN_WHOLE = re.compile(r"<<[^<>:\n]+:[^<>\n]*>>")
+_EXPRESSION_TAG = re.compile(r"\[\[[^\[\]\n]+\]\]|<<[^<>\n]+>>|\^\^")
 
 
 def _tidy(original: str, stripped: str) -> str:
@@ -56,10 +65,21 @@ def _tidy(original: str, stripped: str) -> str:
     return re.sub(r"\s{2,}", " ", stripped).strip()
 
 
+def _without_expression_tags(text: str) -> str:
+    return _EXPRESSION_TAG.sub("", _EXPRESSION_SPAN.sub(r"\1", text))
+
+
+def strip_expression_tags(text: str) -> str:
+    """`text` without expression tags: only its words, spans' words included."""
+    return _tidy(text, _without_expression_tags(text))
+
+
 def strip_voice_tags(text: str) -> str:
-    """`text` without Cartesia's inline tags (a `<spell>`'s content stays) or
-    Eleven Realtime's bracketed ones."""
-    return _tidy(text, _AUDIO_TAG.sub("", _VOICE_TAG.sub("", text)))
+    """`text` without Cartesia's inline tags (a `<spell>`'s content stays),
+    Eleven Realtime's bracketed ones or expression tags: only the words, as a
+    transcript, call record or webhook holds them."""
+    stripped = _without_expression_tags(text)
+    return _tidy(text, _AUDIO_TAG.sub("", _VOICE_TAG.sub("", stripped)))
 
 
 def strip_stage_directions(text: str) -> str:
@@ -71,16 +91,77 @@ def strip_stage_directions(text: str) -> str:
     return _tidy(text, stripped)
 
 
-async def _keeping_voice_tags(text: str, text_type: str | TextType) -> str:
-    return strip_stage_directions(text)
+ExpressionTags = Literal["off", "kept", "removed"]
+"""What the transform does with expression tags: `off` — the agent's
+`expressive_conversation` is off, and the transform is today's; `kept` — the
+voice performs them; `removed` — the voice cannot, and hears only the words."""
+
+# Stands in for a kept expression tag while the stage directions come out: no
+# bracket, star or space in it for a narration pattern to catch.
+_HELD = "\x00{}\x00"
+_HELD_TAG = re.compile("\x00(\\d+)\x00")
 
 
-async def _stripping_voice_tags(text: str, text_type: str | TextType) -> str:
-    return strip_voice_tags(strip_stage_directions(text))
+def _keeping_expression_tags(strip: Callable[[str], str], text: str) -> str:
+    """`strip(text)` with the expression tags in it left intact."""
+    tags: list[str] = []
+
+    def hold(match: re.Match[str]) -> str:
+        tags.append(match.group(0))
+        return _HELD.format(len(tags) - 1)
+
+    held = _EXPRESSION_TAG.sub(hold, _EXPRESSION_SPAN_WHOLE.sub(hold, text))
+    if not tags:
+        return strip(text)
+    return _HELD_TAG.sub(lambda m: tags[int(m.group(1))], strip(held))
 
 
-def stage_direction_transform(*, voice_tags: bool = False) -> TextTransform:
+def _strip_with(voice_tags: bool) -> Callable[[str], str]:
+    if voice_tags:
+        return strip_stage_directions
+    return lambda text: strip_voice_tags(strip_stage_directions(text))
+
+
+def _transform(voice_tags: bool, expression: ExpressionTags) -> TextTransform:
+    strip = _strip_with(voice_tags)
+    if expression == "kept":
+
+        async def keeping(text: str, text_type: str | TextType) -> str:
+            return _keeping_expression_tags(strip, text)
+
+        return keeping
+    if expression == "removed":
+
+        async def removing(text: str, text_type: str | TextType) -> str:
+            return strip(strip_expression_tags(text))
+
+        return removing
+
+    async def today(text: str, text_type: str | TextType) -> str:
+        return strip(text)
+
+    return today
+
+
+# One function per combination, made once: two builds of one config compare
+# equal.
+_TRANSFORMS: dict[tuple[bool, str], TextTransform] = {
+    (voice_tags, expression): _transform(voice_tags, expression)
+    for voice_tags in (True, False)
+    for expression in get_args(ExpressionTags)
+}
+
+
+def stage_direction_transform(
+    *, voice_tags: bool = False, expression: ExpressionTags = "off"
+) -> TextTransform:
     """`strip_stage_directions` as a pipecat TTS text transform, and
-    `strip_voice_tags` unless the voice reads them (`voice_tags`). The same
-    function every time, so two builds of one config compare equal."""
-    return _keeping_voice_tags if voice_tags else _stripping_voice_tags
+    `strip_voice_tags` unless the voice reads them (`voice_tags`).
+
+    `expression` is how the agent's expression tags are treated: kept intact
+    for a voice that performs them, removed for one that cannot (only their
+    words spoken), and with the setting off left to today's handling. Pipecat
+    takes the tags out ahead of every transform when the call has expressive
+    conversation on; this makes sure of it for any text that reaches the
+    voice without that step."""
+    return _TRANSFORMS[(voice_tags, expression)]
