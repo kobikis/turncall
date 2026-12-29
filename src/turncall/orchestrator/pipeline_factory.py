@@ -47,7 +47,6 @@ from turncall.orchestrator.procedures import (
     move_after_speech_stage,
     procedure_window_stage,
 )
-from turncall.orchestrator.stage_directions import ExpressionTags
 from turncall.orchestrator.wait_reassurance import with_wait_reassurance
 from turncall.services.credentials import Credentials
 from turncall.services.llm_models import resolve_llm_model
@@ -901,12 +900,7 @@ def _tts_text_transforms(
 
     voice_tags = config.tts.provider == "cartesia"
     transforms: list[tuple[str, Any]] = [
-        (
-            "*",
-            stage_direction_transform(
-                voice_tags=voice_tags, expression=_expression_tags(config)
-            ),
-        ),
+        ("*", stage_direction_transform(voice_tags=voice_tags)),
         ("*", strip_markdown),
     ]
     if pronunciations and config.tts.pronunciations:
@@ -914,17 +908,6 @@ def _tts_text_transforms(
             ("*", service_cls.pronunciation_transform_ipa(config.tts.pronunciations))
         )
     return transforms
-
-
-def _expression_tags(config: AgentConfig) -> ExpressionTags:
-    """What this TTS entry's voice does with expression tags (#583). Asked
-    per entry, so a failover voice is judged on its own, and by the rule the
-    `voice_cannot_express` warning goes by, so the two cannot disagree."""
-    from turncall.orchestrator.config_warnings import voice_can_express
-
-    if config.pipeline_mode != "cascade" or not config.expressive_conversation:
-        return "off"
-    return "kept" if voice_can_express(config) else "removed"
 
 
 def _warn_unusable_pronunciations(config: AgentConfig, tts: Any) -> None:
