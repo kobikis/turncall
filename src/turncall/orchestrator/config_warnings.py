@@ -26,7 +26,7 @@ response validator the way `EvalScenarioResponse` calls `assertion_warnings`
 import re
 from collections.abc import Collection
 from datetime import date
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -231,7 +231,8 @@ def _can_express(provider: str, model: str | None) -> bool | None:
 
         service = ElevenLabsHttpTTSService(
             api_key="unused",
-            aiohttp_session=None,  # type: ignore[arg-type]
+            # Read only by a synthesis request, which this never makes.
+            aiohttp_session=cast(Any, None),
             settings=ElevenLabsHttpTTSService.Settings(model=model),
         )
         return service.get_expression_adapter().capabilities() is not None

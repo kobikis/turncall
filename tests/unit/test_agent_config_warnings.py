@@ -370,8 +370,7 @@ class TestTheAgentResponseCarriesThem:
     def test_each_new_warning_reaches_the_response(self) -> None:
         from turncall.api.v1.schemas.agents import AgentResponse
 
-        row = TestTheChannel._row(  # type: ignore[arg-type]
-            None,
+        row = TestTheChannel()._row(
             {
                 "expressive_conversation": True,
                 "language": "he",
