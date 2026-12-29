@@ -40,6 +40,7 @@ the voice tags, they never reach the transcript.
 
 import re
 
+from pipecat.utils.string import match_endofsentence
 from pipecat.utils.text.base_text_aggregator import TextType
 from pipecat.utils.text.transforms.text_transform import TextTransform
 
@@ -80,11 +81,47 @@ def _without_provider_tags(text: str) -> str:
     return _AUDIO_TAG.sub("", _VOICE_TAG.sub("", text))
 
 
-def strip_voice_tags(text: str) -> str:
+def _sentences(text: str) -> list[str]:
+    """`text` cut where the TTS aggregator cuts it, with pipecat's own
+    end-of-sentence matcher (so not at "Dr."); each piece keeps the spacing
+    before it, so joining them gives `text` back."""
+    pieces: list[str] = []
+    rest = text
+    while rest.strip():
+        end = match_endofsentence(rest)
+        if not end or not rest[end:].strip():
+            break
+        pieces.append(rest[:end])
+        rest = rest[end:]
+    return [*pieces, rest] if rest else pieces
+
+
+def _without_narration(text: str) -> str:
+    """`strip_stage_directions` over a whole reply, a sentence at a time as
+    the TTS aggregator hands them to it: across sentences, a starred
+    sentence's pattern would run from one sentence's emphasis to the next
+    one's opening star. A reply with no narration comes back untouched,
+    paragraph breaks included."""
+    sentences = _sentences(text)
+    heard = [strip_stage_directions(s.strip()) for s in sentences]
+    if heard == [s.strip() for s in sentences]:
+        return text
+    return " ".join(s for s in heard if s)
+
+
+def strip_voice_tags(text: str, *, narration_spoken: bool = False) -> str:
     """`text` without Cartesia's inline tags (a `<spell>`'s content stays),
-    Eleven Realtime's bracketed ones or expression tags: only the words, as a
-    transcript, call record or webhook holds them."""
-    return _tidy(text, _without_provider_tags(_without_expression_tags(text)))
+    Eleven Realtime's bracketed ones or expression tags, and without the
+    narration the TTS transform leaves unspoken (#594): only the words the
+    caller heard, as a transcript, call record or webhook holds them.
+
+    `narration_spoken` is for a voice that speaks the reply's text itself (an
+    S2S model): no transform ran, so a bracketed tool call (`[end_call()]`)
+    or `[1]` was heard and stays."""
+    words = _without_expression_tags(text)
+    if not narration_spoken:
+        words = _without_narration(words)
+    return _tidy(text, _without_provider_tags(words))
 
 
 def strip_stage_directions(text: str) -> str:
