@@ -58,11 +58,13 @@ _VOICE_TAG = re.compile(r"<\s*/?\s*(?:emotion|speed|volume|break|spell)\b[^>]*>"
 _AUDIO_TAG = re.compile(r"\[(?:[A-Za-z][a-z]*|[a-z]+(?: [a-z]+)+)\]")
 # Expressive conversation's expression tags, pipecat's syntax
 # (`pipecat.expressive.formatter`): a `[[sound]]` or `[[pause N]]`, a
-# `<<delivery>>`, and the `^^` around stressed words. A `<<delivery: words>>`
-# span keeps its words.
+# `<<delivery>>`, and a pair of `^^` around stressed words (a lone `^^`, as in
+# `2^^3`, is not one). A `<<delivery: words>>` span and a stress keep their
+# words.
 _EXPRESSION_SPAN = re.compile(r"<<[^<>:\n]+:\s*([^<>\n]*?)\s*>>")
 _EXPRESSION_SPAN_WHOLE = re.compile(r"<<[^<>:\n]+:[^<>\n]*>>")
-_EXPRESSION_TAG = re.compile(r"\[\[[^\[\]\n]+\]\]|<<[^<>\n]+>>|\^\^")
+_STRESS = re.compile(r"\^\^([^\n]+?)\^\^")
+_EXPRESSION_TAG = re.compile(r"\[\[[^\[\]\n]+\]\]|<<[^<>\n]+>>")
 
 
 def _tidy(original: str, stripped: str) -> str:
@@ -72,7 +74,19 @@ def _tidy(original: str, stripped: str) -> str:
 
 
 def _without_expression_tags(text: str) -> str:
-    return _EXPRESSION_TAG.sub("", _EXPRESSION_SPAN.sub(r"\1", text))
+    words = _STRESS.sub(r"\1", _EXPRESSION_SPAN.sub(r"\1", text))
+    return _EXPRESSION_TAG.sub("", words)
+
+
+def _without_provider_tags(text: str) -> str:
+    return _AUDIO_TAG.sub("", _VOICE_TAG.sub("", text))
+
+
+def _strip_provider_tags(text: str) -> str:
+    """`text` without Cartesia's or Eleven Realtime's tags only: what a voice
+    that reads no tags heard before expression tags existed, `<<` and `^^`
+    left as the ordinary text they are with the setting off."""
+    return _tidy(text, _without_provider_tags(text))
 
 
 def strip_expression_tags(text: str) -> str:
@@ -84,8 +98,7 @@ def strip_voice_tags(text: str) -> str:
     """`text` without Cartesia's inline tags (a `<spell>`'s content stays),
     Eleven Realtime's bracketed ones or expression tags: only the words, as a
     transcript, call record or webhook holds them."""
-    stripped = _without_expression_tags(text)
-    return _tidy(text, _AUDIO_TAG.sub("", _VOICE_TAG.sub("", stripped)))
+    return _tidy(text, _without_provider_tags(_without_expression_tags(text)))
 
 
 def strip_stage_directions(text: str) -> str:
@@ -116,16 +129,21 @@ def _keeping_expression_tags(strip: Callable[[str], str], text: str) -> str:
         tags.append(match.group(0))
         return _HELD.format(len(tags) - 1)
 
-    held = _EXPRESSION_TAG.sub(hold, _EXPRESSION_SPAN_WHOLE.sub(hold, text))
+    held = _EXPRESSION_SPAN_WHOLE.sub(hold, text)
+    held = _EXPRESSION_TAG.sub(hold, _STRESS.sub(hold, held))
     if not tags:
         return strip(text)
     return _HELD_TAG.sub(lambda m: tags[int(m.group(1))], strip(held))
 
 
 def _strip_with(voice_tags: bool) -> Callable[[str], str]:
+    """Today's transform: the stage directions out, and the provider tags too
+    unless the voice reads them. Expression tags are not its business — the
+    `kept` and `removed` modes deal with them around it — so with the setting
+    off `<<`, `>>` and `^^` are spoken as before."""
     if voice_tags:
         return strip_stage_directions
-    return lambda text: strip_voice_tags(strip_stage_directions(text))
+    return lambda text: _strip_provider_tags(strip_stage_directions(text))
 
 
 def _transform(voice_tags: bool, expression: ExpressionTags) -> TextTransform:

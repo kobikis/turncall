@@ -54,7 +54,8 @@ own, so a Deepgram backup taking over from Cartesia mid-call never reads a tag.
 Narration (`[Ending the call...]`, starred sentences) is removed either way, and
 Cartesia's inline `<emotion/>`/`<break/>` tags keep their handling with the
 setting on or off: kept for Cartesia, stripped for every other voice. With the
-setting off the transform is the one every call had before. ElevenLabs
+setting off the transform is the one every call had before: it leaves `<<…>>` and `^^`
+alone on every voice, as text rather than tags. ElevenLabs
 `eleven_v3`/`eleven_v4` count as capable, but on the WebSocket service
 TurnCall builds Pipecat performs none of them, so its formatter drops them all.
 The transcript, call record, webhook and post-call analysis hold only the words

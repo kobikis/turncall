@@ -219,11 +219,28 @@ async def test_text_without_expression_tags_is_spoken_as_today(
 
 
 @pytest.mark.unit
-def test_with_the_setting_off_every_voice_gets_todays_transform():
-    for voice_tags in (True, False):
-        assert stage_direction_transform(
-            voice_tags=voice_tags, expression="off"
-        ) is stage_direction_transform(voice_tags=voice_tags)
+@pytest.mark.parametrize("voice_tags", [True, False])
+@pytest.mark.parametrize(
+    "sentence",
+    ["Press << to go back >> ok", "<<warm>> Hello.", "I said 2^^3", "x << y >> z"],
+)
+async def test_with_the_setting_off_no_voice_loses_text_that_looks_like_a_tag(
+    voice_tags, sentence
+):
+    """With the setting off, `<<`, `>>` and `^^` are ordinary text, spoken as
+    they were before expression tags existed — on Cartesia and on every other
+    voice."""
+    transform = stage_direction_transform(voice_tags=voice_tags, expression="off")
+    assert await transform(sentence, "sentence") == sentence
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("expression", ["kept", "removed"])
+async def test_a_lone_caret_pair_is_not_a_stress_tag(expression):
+    """`^^` is a tag only around words, as pipecat reads it: `2^^3` stays."""
+    transform = stage_direction_transform(expression=expression)
+    assert await transform("I said 2^^3", "sentence") == "I said 2^^3"
+    assert strip_voice_tags("I said 2^^3") == "I said 2^^3"
 
 
 def _tts(provider: str, model: str | None = None) -> TTSConfig:
