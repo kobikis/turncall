@@ -77,10 +77,12 @@ dependencies = [
     # purpose, its changelog read, never picked up by a fresh install. A minor
     # rewrites internals TurnCall reaches into — 1.13 broke S2S delegation
     # (#367) and ended a call cancelled mid-setup without a recording status.
-    "pipecat-ai[openai,deepgram,elevenlabs,silero,webrtc,webrtc-video,local-smart-turn,google,anthropic,cartesia,assemblyai,heygen,tavus,aws-nova-sonic,tracing,mcp,rnnoise]>=1.18.0,<1.19.0",
-    # pipecat's Deepgram STT sends `redact_usage` (#572) through the SDK's
-    # listen connection, which takes it from 7.19.0; pipecat's extra alone
-    # leaves the floor lower.
+    "pipecat-ai[openai,deepgram,elevenlabs,silero,webrtc,webrtc-video,local-smart-turn,google,anthropic,cartesia,assemblyai,heygen,tavus,aws-nova-sonic,tracing,mcp,rnnoise]>=1.19.0,<1.20.0",
+    # Kept direct for TurnCall's own Deepgram code, eval transcription and the
+    # agent config warnings (spec #580). Pipecat no longer goes through it:
+    # since 1.19 its Deepgram STT connects to Deepgram directly and
+    # `pipecat-ai[deepgram]` doesn't install the SDK, so nothing else brings it
+    # in. ADR-0038 records that neither of those modules imports it on 1.19.
     "deepgram-sdk>=7.19.0",
     # Arrives through pipecat's local-smart-turn (same range). Declared
     # here only so [tool.uv.sources] below can take it from PyTorch's CPU
@@ -143,7 +145,7 @@ turncall = "turncall.cli.main:run"
 # only the eval worker ever needs them — the call path uses the agent's own
 # configured providers.
 evals-audio = [
-    "pipecat-ai[kokoro,moonshine]>=1.18.0,<1.19.0",
+    "pipecat-ai[kokoro,moonshine]>=1.19.0,<1.20.0",
 ]
 # A `jev` judge (#141). TypeSafe is a vendor no live call ever contacts, so the
 # base install does not carry it — only the eval worker (and a `jev` live test)
@@ -152,7 +154,7 @@ evals-audio = [
 # since 1.13 (`jev` is its deprecated alias, #375); ours keeps its name, since
 # images and installs already ask for it.
 evals-jev = [
-    "pipecat-ai[typesafe]>=1.18.0,<1.19.0",
+    "pipecat-ai[typesafe]>=1.19.0,<1.20.0",
 ]
 dev = [
     "pytest>=8.0.0",

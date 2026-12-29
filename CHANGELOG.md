@@ -28,6 +28,16 @@ and is not part of this repository's history.
 
 ### Changed
 
+- **Pipecat 1.19** (#581, ADR-0038). `pipecat-ai` is pinned
+  `>=1.19.0,<1.20.0`, also in the `evals-audio` and `evals-jev` extras. The
+  Twilio and Asterisk serializers follow 1.19's contract: they return lists,
+  and `[]` for every frame they don't send now that WebSocket transports pass
+  them every frame. Every wire message is unchanged. Deepgram Nova now connects
+  without `deepgram-sdk`, and `redact_usage` still reaches Deepgram on the
+  listen URL. `deepgram-sdk` stays a direct dependency, because pipecat no
+  longer installs it. WebSocket TTS and STT back off after a refused connect
+  and give up after four, so failover can take over.
+
 - **The pipeline build takes only an accepted agent** (#481, parent #474).
   The build's own copies of the provider rules (xAI LLM/TTS, Grok Voice,
   Eleven Realtime, the Flux group, procedures) are gone: agent acceptance

@@ -4,8 +4,15 @@
 It is the project's redaction setting reaching the STT at build: on for Nova,
 for Flux (owning the turn and following Smart Turn) and for every Deepgram
 member of an `stt.failover` group; absent when redaction is off.
+
+Since pipecat 1.19 Nova's service opens Deepgram's `/v1/listen` WebSocket
+itself instead of through `deepgram-sdk` (ADR-0038), as Flux already did: both
+put `redact_usage=true` on the URL they connect to, which `TestTheConnection`
+reads at the socket.
 """
 
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -51,6 +58,32 @@ class TestAService:
     def test_redaction_on_beats_a_redact_usage_in_extra(self, stt: STTConfig) -> None:
         mine = stt.model_copy(update={"extra": {"redact_usage": False}})
         assert _sent(_stage(mine, redact_usage=True)) is True
+
+
+async def _connected_query(service) -> dict[str, list[str]]:
+    """The query string the service opens Deepgram's WebSocket with."""
+    urls: list[str] = []
+
+    async def connect(url: str, **_: object) -> SimpleNamespace:
+        urls.append(url)
+        return SimpleNamespace(response=None, state=None)
+
+    service._websocket_connect = connect
+    await service._connect_websocket()
+    assert len(urls) == 1, "the service did not open a connection"
+    return parse_qs(urlsplit(urls[0]).query)
+
+
+@pytest.mark.parametrize("stt", [NOVA, FLUX, FLUX_FOLLOWING], ids=lambda s: s.model)
+class TestTheConnection:
+    async def test_redaction_on_puts_it_on_the_listen_url(self, stt: STTConfig) -> None:
+        query = await _connected_query(_stage(stt, redact_usage=True))
+        assert query["redact_usage"] == ["true"]
+        assert query["keyterm"] == ["Acme"]
+
+    async def test_redaction_off_leaves_it_off(self, stt: STTConfig) -> None:
+        query = await _connected_query(_stage(stt, redact_usage=False))
+        assert "redact_usage" not in query
 
 
 class TestFailoverMembers:

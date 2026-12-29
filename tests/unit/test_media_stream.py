@@ -35,8 +35,7 @@ class TestSerializerDeserialization:
             }
         )
 
-        frame = await serializer.deserialize(twilio_msg)
-        assert frame is not None
+        (frame,) = await serializer.deserialize(twilio_msg)
         assert frame.sample_rate == TWILIO_SAMPLE_RATE
         assert frame.num_channels == TWILIO_CHANNELS
         assert len(frame.audio) > 0
@@ -59,8 +58,7 @@ class TestSerializerDeserialization:
             }
         )
 
-        frame = await serializer.deserialize(twilio_msg)
-        assert frame is None
+        assert await serializer.deserialize(twilio_msg) == []
 
         assert serializer.stream_sid == "MZ_stream_123"
         assert serializer.metadata is not None
@@ -68,24 +66,22 @@ class TestSerializerDeserialization:
         assert serializer.metadata.call_id == "uuid-call"
 
     @pytest.mark.asyncio
-    async def test_deserialize_connected_returns_none(self) -> None:
+    async def test_deserialize_connected_returns_nothing(self) -> None:
         serializer = TwilioFrameSerializer()
-        frame = await serializer.deserialize(json.dumps({"event": "connected"}))
-        assert frame is None
+        assert await serializer.deserialize(json.dumps({"event": "connected"})) == []
 
     @pytest.mark.asyncio
-    async def test_deserialize_stop_returns_none(self) -> None:
+    async def test_deserialize_stop_returns_nothing(self) -> None:
         serializer = TwilioFrameSerializer()
-        frame = await serializer.deserialize(json.dumps({"event": "stop"}))
-        assert frame is None
+        assert await serializer.deserialize(json.dumps({"event": "stop"})) == []
 
     @pytest.mark.asyncio
-    async def test_deserialize_mark_returns_none(self) -> None:
+    async def test_deserialize_mark_returns_nothing(self) -> None:
         serializer = TwilioFrameSerializer()
         frame = await serializer.deserialize(
             json.dumps({"event": "mark", "mark": {"name": "test"}})
         )
-        assert frame is None
+        assert frame == []
 
 
 @pytest.mark.unit
@@ -98,8 +94,7 @@ class TestSerializerSerialization:
         pcm_audio = b"\x00\x80" * 160
         frame = OutputAudioRawFrame(audio=pcm_audio, sample_rate=8000, num_channels=1)
 
-        result = await serializer.serialize(frame)
-        assert result is not None
+        (result,) = await serializer.serialize(frame)
 
         msg = json.loads(result)
         assert msg["event"] == "media"
@@ -112,24 +107,22 @@ class TestSerializerSerialization:
         assert len(reconstructed) == len(pcm_audio)
 
     @pytest.mark.asyncio
-    async def test_serialize_without_stream_sid_returns_none(self) -> None:
+    async def test_serialize_without_stream_sid_returns_nothing(self) -> None:
         from pipecat.frames.frames import OutputAudioRawFrame
 
         serializer = TwilioFrameSerializer(stream_sid="")
         frame = OutputAudioRawFrame(
             audio=b"\x00" * 320, sample_rate=8000, num_channels=1
         )
-        result = await serializer.serialize(frame)
-        assert result is None
+        assert await serializer.serialize(frame) == []
 
     @pytest.mark.asyncio
-    async def test_serialize_non_audio_frame_returns_none(self) -> None:
+    async def test_serialize_non_audio_frame_returns_nothing(self) -> None:
         from pipecat.frames.frames import TextFrame
 
         serializer = TwilioFrameSerializer(stream_sid="MZ_test")
         frame = TextFrame(text="hello")
-        result = await serializer.serialize(frame)
-        assert result is None
+        assert await serializer.serialize(frame) == []
 
 
 @pytest.mark.unit
@@ -145,13 +138,13 @@ class TestSerializerHelpers:
         """A barge-in drops the audio Twilio holds for the cut-off reply (#463),
         as pipecat's own Twilio serializer does."""
         serializer = TwilioFrameSerializer(stream_sid="MZ_test")
-        sent = await serializer.serialize(InterruptionFrame())
+        (sent,) = await serializer.serialize(InterruptionFrame())
         assert json.loads(sent) == {"event": "clear", "streamSid": "MZ_test"}
 
     @pytest.mark.asyncio
     async def test_no_clear_before_the_stream_starts(self) -> None:
         """Nothing has played without a stream, and Twilio needs its sid."""
-        assert await TwilioFrameSerializer().serialize(InterruptionFrame()) is None
+        assert await TwilioFrameSerializer().serialize(InterruptionFrame()) == []
 
     def test_build_mark_message(self) -> None:
         serializer = TwilioFrameSerializer(stream_sid="MZ_test")

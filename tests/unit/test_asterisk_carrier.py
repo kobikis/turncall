@@ -44,7 +44,7 @@ pytestmark = pytest.mark.unit
 class TestTheMediaWireFormat:
     async def test_caller_audio_is_raw_ulaw_at_8k(self) -> None:
         pcm = b"\x10\x00" * 160
-        frame = await AsteriskFrameSerializer().deserialize(audioop.lin2ulaw(pcm, 2))
+        (frame,) = await AsteriskFrameSerializer().deserialize(audioop.lin2ulaw(pcm, 2))
         assert isinstance(frame, InputAudioRawFrame)
         assert frame.sample_rate == 8000
         assert len(frame.audio) == len(pcm)
@@ -52,7 +52,7 @@ class TestTheMediaWireFormat:
     async def test_agent_audio_goes_out_in_whole_20ms_frames(self) -> None:
         """chan_websocket re-frames what it is sent; a partial frame risks
         being dropped, so the tail is padded with ulaw silence."""
-        out = await AsteriskFrameSerializer().serialize(
+        (out,) = await AsteriskFrameSerializer().serialize(
             OutputAudioRawFrame(
                 audio=b"\x00\x01" * 250, sample_rate=8000, num_channels=1
             )
@@ -62,12 +62,12 @@ class TestTheMediaWireFormat:
         assert out[250:] == b"\xff" * 70
 
     async def test_a_barge_in_flushes_what_asterisk_has_queued(self) -> None:
-        assert await AsteriskFrameSerializer().serialize(InterruptionFrame()) == (
+        assert await AsteriskFrameSerializer().serialize(InterruptionFrame()) == [
             "FLUSH_MEDIA"
-        )
+        ]
 
     async def test_a_keypress_is_dtmf_input(self) -> None:
-        frame = await AsteriskFrameSerializer().deserialize(
+        (frame,) = await AsteriskFrameSerializer().deserialize(
             json.dumps({"event": "DTMF_END", "digit": "5"})
         )
         assert isinstance(frame, InputDTMFFrame)
@@ -77,7 +77,7 @@ class TestTheMediaWireFormat:
         "text", ['{"event": "MEDIA_XOFF"}', "MEDIA_XON", '{"event": "DTMF_END"}']
     )
     async def test_other_control_messages_are_not_frames(self, text: str) -> None:
-        assert await AsteriskFrameSerializer().deserialize(text) is None
+        assert await AsteriskFrameSerializer().deserialize(text) == []
 
     def test_the_media_entry_point_builds_it_for_an_asterisk_call(self) -> None:
         transport = tf.create_carrier_transport(

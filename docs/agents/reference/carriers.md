@@ -253,6 +253,14 @@ the channel id. Verified against a real 23.4.1 by `tests/live/test_live_asterisk
   to whole frames, sends `FLUSH_MEDIA` on a barge-in (chan_websocket queues up
   to ~20 s), and turns `DTMF_END` into DTMF input. pipecat 1.12 ships nothing
   for ARI, RTP or AudioSocket.
+- **The serializers' contract (pipecat 1.19, ADR-0038).** TurnCall's Twilio and
+  Asterisk serializers, like pipecat's Telnyx one, return a list from
+  `serialize()` and `deserialize()`: `[]` when there is nothing to send or
+  nothing received. The WebSocket transport now hands `serialize()` every frame
+  it writes (end, cancel, text, DTMF, transport messages), so a serializer must
+  answer `[]` to each frame it doesn't put on the wire. Transfers and hang-ups
+  are REST (Twilio, Telnyx) and ARI (Asterisk) commands, never wire messages.
+  `tests/unit/test_serializer_wire.py` pins every wire form.
 - **Two channels, one call.** The caller's and the media channel are tied by
   the edge: the media ending (agent hung up, pipeline died) hangs up the
   caller; the caller leaving Stasis (hung up, or continued by a transfer)

@@ -6,7 +6,7 @@ Part of the reference `CLAUDE.md` lists. A section named here in quotes that isn
 
 All Pipecat imports isolated in `orchestrator/`. No other module imports Pipecat.
 
-- `serializer.py` — Twilio mulaw ↔ PCM16 frames, `clear` on barge-in (#463; the carrier contract holds every carrier to a flush)
+- `serializer.py` — Twilio mulaw ↔ PCM16 frames, `clear` on barge-in (#463; the carrier contract holds every carrier to a flush). Both serializers follow pipecat 1.19's contract (ADR-0038): `serialize()` and `deserialize()` return lists, `[]` for nothing, never `None`; the WebSocket transport hands `serialize()` every frame it writes, so every frame a serializer doesn't send must give `[]`. `tests/unit/test_serializer_wire.py` pins each frame kind's wire form
 - `asterisk_serializer.py` — Asterisk chan_websocket raw ulaw ↔ PCM16, `FLUSH_MEDIA` on barge-in
 - `pipeline_factory.py` — Builds pipeline from AgentConfig (providers, VAD, Smart Turn, voicemail)
 - `transport_factory.py` — Creates a carrier media-stream, WebRTC, or WhatsApp transport. `CARRIER_MEDIA` is the one place a call's carrier picks a serializer and rate (see "Carriers")

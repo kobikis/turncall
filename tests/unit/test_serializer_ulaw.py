@@ -34,9 +34,11 @@ def _out(audio: bytes) -> OutputAudioRawFrame:
 
 
 async def test_twilio_encodes_like_audioop() -> None:
-    message = await TwilioFrameSerializer(stream_sid="SID").serialize(
+    sent_messages = await TwilioFrameSerializer(stream_sid="SID").serialize(
         _out(EVERY_SAMPLE)
     )
+    assert len(sent_messages) == 1  # pipecat 1.19: a list of payloads
+    (message,) = sent_messages
     assert isinstance(message, str)
     sent = base64.b64decode(json.loads(message)["media"]["payload"])
     assert sent == audioop.lin2ulaw(EVERY_SAMPLE, 2)
@@ -44,20 +46,18 @@ async def test_twilio_encodes_like_audioop() -> None:
 
 async def test_twilio_decodes_like_audioop() -> None:
     payload = base64.b64encode(EVERY_ULAW).decode("ascii")
-    frame = await TwilioFrameSerializer().deserialize(
+    (frame,) = await TwilioFrameSerializer().deserialize(
         json.dumps({"event": "media", "media": {"payload": payload}})
     )
-    assert frame is not None
     assert frame.audio == audioop.ulaw2lin(EVERY_ULAW, 2)
 
 
 async def test_asterisk_encodes_like_audioop() -> None:
-    sent = await AsteriskFrameSerializer().serialize(_out(EVERY_SAMPLE))
+    (sent,) = await AsteriskFrameSerializer().serialize(_out(EVERY_SAMPLE))
     assert isinstance(sent, bytes)
     assert sent[: len(EVERY_SAMPLE) // 2] == audioop.lin2ulaw(EVERY_SAMPLE, 2)
 
 
 async def test_asterisk_decodes_like_audioop() -> None:
-    frame = await AsteriskFrameSerializer().deserialize(EVERY_ULAW)
-    assert frame is not None
+    (frame,) = await AsteriskFrameSerializer().deserialize(EVERY_ULAW)
     assert frame.audio == audioop.ulaw2lin(EVERY_ULAW, 2)

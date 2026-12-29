@@ -10,6 +10,10 @@ Twilio → Pipecat:
 Pipecat → Twilio:
   OutputAudioRawFrame(PCM16) → Twilio "media" JSON with base64 mulaw payload
   InterruptionFrame (a barge-in) → Twilio "clear" for the stream
+
+Pipecat 1.19's contract (ADR-0038): both directions return a list, empty when
+there is nothing to send or nothing received, and the WebSocket transport hands
+`serialize()` every frame it writes, so every other frame gives `[]`.
 """
 
 import base64
@@ -76,27 +80,24 @@ class TwilioFrameSerializer(FrameSerializer):
     def metadata(self) -> TwilioStreamMetadata | None:
         return self._metadata
 
-    async def serialize(self, frame: Frame) -> str | bytes | None:
-        """Convert a Pipecat output frame to Twilio JSON message."""
+    async def serialize(self, frame: Frame) -> list[str | bytes]:
+        """Convert a Pipecat output frame to Twilio's JSON messages."""
         if self.should_ignore_frame(frame):
-            return None
+            return []
 
         if isinstance(frame, InterruptionFrame):
             # The cut-off reply's tail, still in the filter, must not start
             # the next one; `clear` drops what Twilio holds of it unplayed.
             await self._reset_audio_out()
-            return self.build_clear_message() if self._stream_sid else None
+            return [self.build_clear_message()] if self._stream_sid else []
 
-        if not isinstance(frame, OutputAudioRawFrame):
-            return None
-
-        if not self._stream_sid:
-            return None
+        if not isinstance(frame, OutputAudioRawFrame) or not self._stream_sid:
+            return []
 
         # PCM16 (possibly 16kHz+) → resample to 8kHz → mulaw for Twilio
         audio = await self._resample_audio_out(frame)
         if not audio:
-            return None
+            return []
         mulaw_audio = g711.pcm_to_ulaw(audio)
         payload = base64.b64encode(mulaw_audio).decode("ascii")
 
@@ -105,10 +106,10 @@ class TwilioFrameSerializer(FrameSerializer):
             "streamSid": self._stream_sid,
             "media": {"payload": payload},
         }
-        return json.dumps(message)
+        return [json.dumps(message)]
 
-    async def deserialize(self, data: str | bytes) -> Frame | None:
-        """Convert a Twilio JSON message to a Pipecat input frame."""
+    async def deserialize(self, data: str | bytes) -> list[Frame]:
+        """Convert a Twilio JSON message to Pipecat input frames."""
         if isinstance(data, bytes):
             data = data.decode("utf-8")
 
@@ -126,18 +127,11 @@ class TwilioFrameSerializer(FrameSerializer):
                     rate=frame.sample_rate,
                 )
                 self._logged_first_audio = True
-            return frame
-        elif event == "start":
+            return [frame] if frame else []
+        if event == "start":
             self._handle_start(message)
-            return None
-        elif event == "connected":
-            return None
-        elif event == "mark":
-            return None
-        elif event == "stop":
-            return None
-
-        return None
+        # connected, mark, dtmf, stop and anything new carry no frame.
+        return []
 
     def _deserialize_media(self, message: dict) -> InputAudioRawFrame | None:
         """Convert Twilio media event to InputAudioRawFrame."""
