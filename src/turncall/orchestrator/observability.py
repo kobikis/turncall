@@ -187,8 +187,10 @@ class AssistantTranscriptTapProcessor(FrameProcessor):
             )
             return
         payload = {
-            # A voice's inline tags are for the voice, not the transcript.
-            "text": strip_voice_tags(text),
+            # A voice's inline tags are for the voice, not the transcript, and
+            # the narration the TTS transform leaves unspoken is not in it
+            # either. Without a TTS (S2S) the model voiced its text itself.
+            "text": strip_voice_tags(text, narration_spoken=self._tts_service is None),
             "role": "assistant",
         }
         if not payload["text"]:

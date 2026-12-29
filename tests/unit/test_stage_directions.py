@@ -131,9 +131,6 @@ async def test_every_tts_provider_leaves_a_narration_unspoken(provider, monkeypa
         ("[friendly] Hello and welcome!", "Hello and welcome!"),
         ("Sure [laughs softly] we are open.", "Sure we are open."),
         ("[Happy] We have sushi.", "We have sushi."),
-        # A tool call written out as text is spoken ("End call.", call 9160c705).
-        ("[end_call()]", "[end_call()]"),
-        ("See note [1], ask [Your Name].", "See note [1], ask [Your Name]."),
         # Expressive conversation's expression tags (#583): the words stay.
         ("<<warm>> It's [[laugh]] back up.", "It's back up."),
         ("Hold on [[pause 300]] got it.", "Hold on got it."),
@@ -144,6 +141,46 @@ async def test_every_tts_provider_leaves_a_narration_unspoken(provider, monkeypa
 )
 def test_voice_tags_come_out(text, plain):
     assert strip_voice_tags(text) == plain
+    assert strip_voice_tags(text, narration_spoken=True) == plain
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("text", "heard"),
+    [
+        ("Goodbye! [Ending the call...]", "Goodbye!"),
+        ("*Ending the call now.*", ""),
+        ("I *really* can. *Ending the call now.* Bye.", "I *really* can. Bye."),
+        (
+            "<<warm>> Sure [[laugh]] I can help. [Ending the call...]",
+            "Sure I can help.",
+        ),
+        ("[Ending the call", ""),
+        ("Bye. *Hanging up", "Bye."),
+        # Unspoken on a cascade voice, as the TTS transform drops them.
+        ("[end_call()]", ""),
+        ("See note [1], ask [Your Name].", "See note , ask ."),
+        ("Nothing to strip here.", "Nothing to strip here."),
+    ],
+)
+def test_the_transcript_leaves_out_the_narration_the_voice_never_spoke(text, heard):
+    """#594: the transcript holds what the TTS transform lets the voice say."""
+    assert strip_voice_tags(text) == heard
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A tool call written out as text is spoken ("End call.", call 9160c705).
+        "[end_call()]",
+        "See note [1], ask [Your Name].",
+        "Goodbye! [Ending the call...]",
+    ],
+)
+def test_a_voice_that_speaks_its_text_keeps_its_narration(text):
+    """An S2S model voices its reply itself: what it wrote, it said."""
+    assert strip_voice_tags(text, narration_spoken=True) == text
 
 
 @pytest.mark.unit

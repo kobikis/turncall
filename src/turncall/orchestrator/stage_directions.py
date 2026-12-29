@@ -63,6 +63,8 @@ _AUDIO_TAG = re.compile(r"\[(?:[A-Za-z][a-z]*|[a-z]+(?: [a-z]+)+)\]")
 _EXPRESSION_SPAN = re.compile(r"<<[^<>:\n]+:\s*([^<>\n]*?)\s*>>")
 _STRESS = re.compile(r"\^\^([^\n]+?)\^\^")
 _EXPRESSION_TAG = re.compile(r"\[\[[^\[\]\n]+\]\]|<<[^<>\n]+>>")
+# Where the TTS aggregator ends a sentence: after its punctuation and a space.
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
 def _tidy(original: str, stripped: str) -> str:
@@ -80,11 +82,28 @@ def _without_provider_tags(text: str) -> str:
     return _AUDIO_TAG.sub("", _VOICE_TAG.sub("", text))
 
 
-def strip_voice_tags(text: str) -> str:
+def _without_narration(text: str) -> str:
+    """`strip_stage_directions` over a whole reply, a sentence at a time as
+    the TTS aggregator hands them to it: across sentences, a starred
+    sentence's pattern would run from one sentence's emphasis to the next
+    one's opening star."""
+    sentences = _SENTENCE_END.split(text)
+    return " ".join(s for s in map(strip_stage_directions, sentences) if s)
+
+
+def strip_voice_tags(text: str, *, narration_spoken: bool = False) -> str:
     """`text` without Cartesia's inline tags (a `<spell>`'s content stays),
-    Eleven Realtime's bracketed ones or expression tags: only the words, as a
-    transcript, call record or webhook holds them."""
-    return _tidy(text, _without_provider_tags(_without_expression_tags(text)))
+    Eleven Realtime's bracketed ones or expression tags, and without the
+    narration the TTS transform leaves unspoken (#594): only the words the
+    caller heard, as a transcript, call record or webhook holds them.
+
+    `narration_spoken` is for a voice that speaks the reply's text itself (an
+    S2S model): no transform ran, so a bracketed tool call (`[end_call()]`)
+    or `[1]` was heard and stays."""
+    words = _without_expression_tags(text)
+    if not narration_spoken:
+        words = _without_narration(words)
+    return _tidy(text, _without_provider_tags(words))
 
 
 def strip_stage_directions(text: str) -> str:
