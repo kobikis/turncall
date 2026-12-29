@@ -9,7 +9,9 @@ give back the upstream file byte for byte, so a rewrite for TurnCall fails here.
 import hashlib
 from pathlib import Path
 
-SKILL = Path(__file__).resolve().parents[2] / ".claude/skills/pipecat-architecture/SKILL.md"
+SKILL = (
+    Path(__file__).resolve().parents[2] / ".claude/skills/pipecat-architecture/SKILL.md"
+)
 
 # sha256 of pipecat-ai/pipecat .claude/skills/pipecat-architecture/SKILL.md at
 # 8f9bdd1f0ba91a40c81f119f43a4a2339e6c79a2, downloaded from

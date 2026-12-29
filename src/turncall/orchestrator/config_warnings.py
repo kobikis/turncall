@@ -218,12 +218,6 @@ def _tts_entries(config: AgentConfig) -> list[tuple[str, Any]]:
     ]
 
 
-def voice_can_express(config: AgentConfig) -> bool:
-    """Whether `config.tts`'s voice performs expression tags. A provider this
-    does not know is taken as one that cannot: its voice hears only words."""
-    return _can_express(config.tts.provider, _tts_that_runs(config)) is True
-
-
 def _can_express(provider: str, model: str | None) -> bool | None:
     """Whether pipecat's expression adapter for this voice performs anything.
 

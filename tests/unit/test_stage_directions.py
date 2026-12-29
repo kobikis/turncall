@@ -38,6 +38,38 @@ async def _spoken(reply: str) -> list[str]:
     return [s for s in spoken if s.strip()]
 
 
+async def _spoken_through_pipecat(config: AgentConfig, reply: str) -> list[str]:
+    """What each voice of `config`'s TTS stage sends for `reply`, sentence by
+    sentence, the way a call speaks it: with the setting on, through pipecat's
+    `ExpressionFormatter`, which takes the tags out before our transforms run on
+    the words; with it off, through the transforms alone."""
+    from pipecat.expressive.formatter import ExpressionFormatter
+
+    sentences = await _spoken_by(reply, lambda s, _t: _same(s))
+    said: list[str] = []
+    stage = _create_tts_stage(config, credentials=creds("x"))
+    for service in getattr(stage, "services", [stage]):
+        formatter = ExpressionFormatter(service.get_expression_adapter, service)
+        for sentence in sentences:
+            if config.expressive_conversation:
+                request = await formatter.format(
+                    formatter.parse(sentence, whole=False),
+                    "sentence",
+                    service._transform_text,
+                    service._trim_text,
+                )
+                text = request.text
+            else:
+                text = await service._transform_text(sentence, "sentence")
+            if text and text.strip():
+                said.append(text.strip())
+    return said
+
+
+async def _same(text: str) -> str:
+    return text
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("reply", "spoken"),
@@ -172,29 +204,6 @@ async def _spoken_by(reply: str, transform) -> list[str]:
 
 
 @pytest.mark.unit
-async def test_a_voice_that_can_express_hears_the_tags_but_no_narration():
-    transform = stage_direction_transform(expression="kept")
-    assert await _spoken_by(_TAGGED_REPLY, transform) == [
-        "<<warm>> Sure, I can help.",
-        "[[laugh]] That one is easy!",
-        "Hold on [[pause 300]] done.",
-        "Goodbye!",
-    ]
-
-
-@pytest.mark.unit
-async def test_a_voice_that_cannot_express_hears_only_the_words():
-    transform = stage_direction_transform(expression="removed")
-    assert await _spoken_by(_TAGGED_REPLY, transform) == [
-        "Sure, I can help.",
-        "That one is easy!",
-        "Hold on done.",
-        "Goodbye!",
-    ]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("expression", ["off", "kept", "removed"])
 @pytest.mark.parametrize(
     ("reply", "spoken"),
     [
@@ -205,17 +214,21 @@ async def test_a_voice_that_cannot_express_hears_only_the_words():
         ("*Ending the call now.*", []),
         ("Goodbye! *Ending the call now.* Take care!", ["Goodbye!", "Take care!"]),
         ("Bye now! [Call ended.]", ["Bye now!"]),
-        ("I *really* can help.", ["I *really* can help."]),
+        # Markdown comes out too, as on every call.
+        ("I *really* can help.", ["I really can help."]),
         ("[friendly] Hello and welcome!", ["Hello and welcome!"]),
     ],
 )
+@pytest.mark.parametrize("expressive", [True, False])
 async def test_text_without_expression_tags_is_spoken_as_today(
-    expression, reply, spoken
+    expressive, reply, spoken
 ):
-    """The setting changes nothing for a reply that carries no tags, and with it
-    off the transform is the very one every call had before it."""
-    transform = stage_direction_transform(expression=expression)
-    assert await _spoken_by(reply, transform) == spoken
+    """The setting changes nothing for a reply that carries no tags: narration
+    still comes out, on pipecat's expressive path as well as without it."""
+    said = await _spoken_through_pipecat(
+        AgentConfig(tts=_tts("deepgram"), expressive_conversation=expressive), reply
+    )
+    assert said == spoken
 
 
 @pytest.mark.unit
@@ -230,16 +243,13 @@ async def test_with_the_setting_off_no_voice_loses_text_that_looks_like_a_tag(
     """With the setting off, `<<`, `>>` and `^^` are ordinary text, spoken as
     they were before expression tags existed — on Cartesia and on every other
     voice."""
-    transform = stage_direction_transform(voice_tags=voice_tags, expression="off")
+    transform = stage_direction_transform(voice_tags=voice_tags)
     assert await transform(sentence, "sentence") == sentence
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("expression", ["kept", "removed"])
-async def test_a_lone_caret_pair_is_not_a_stress_tag(expression):
+def test_a_lone_caret_pair_is_not_a_stress_tag():
     """`^^` is a tag only around words, as pipecat reads it: `2^^3` stays."""
-    transform = stage_direction_transform(expression=expression)
-    assert await transform("I said 2^^3", "sentence") == "I said 2^^3"
     assert strip_voice_tags("I said 2^^3") == "I said 2^^3"
 
 
@@ -247,12 +257,20 @@ def _tts(provider: str, model: str | None = None) -> TTSConfig:
     return TTSConfig(provider=provider, **({"model": model} if model else {}))
 
 
+# What pipecat 1.19's expression adapters write for `<<warm>>` and `[[laugh]]`
+# (`pipecat/adapters/tts/services/`): Cartesia's emotion and laughter tags,
+# and the words alone for a voice whose adapter performs nothing. That includes
+# ElevenLabs v3 on the WebSocket `ElevenLabsTTSService` TurnCall builds: its
+# adapter performs nothing on any model (providers.md).
+_CARTESIA_SAYS = '<emotion value="content"/> Hi [laughter] there.'
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("tts", "spoken"),
     [
-        (_tts("cartesia"), "<<warm>> Hi [[laugh]] there."),
-        (_tts("elevenlabs", "eleven_v3"), "<<warm>> Hi [[laugh]] there."),
+        (_tts("cartesia"), _CARTESIA_SAYS),
+        (_tts("elevenlabs", "eleven_v3"), "Hi there."),
         (_tts("elevenlabs", "eleven_flash_v2_5"), "Hi there."),
         (_tts("deepgram"), "Hi there."),
         (_tts("openai"), "Hi there."),
@@ -263,11 +281,9 @@ async def test_each_voice_hears_tags_only_if_it_can_express_them(
     tts, spoken, monkeypatch
 ):
     monkeypatch.setenv("CARTESIA_API_KEY", "x")
-    service = _create_tts_service(
-        AgentConfig(tts=tts, expressive_conversation=True), credentials=creds("x")
-    )
-    said = await service._transform_text("<<warm>> Hi [[laugh]] there.", "sentence")
-    assert said.strip() == spoken
+    config = AgentConfig(tts=tts, expressive_conversation=True)
+    said = await _spoken_through_pipecat(config, "<<warm>> Hi [[laugh]] there.")
+    assert said == [spoken]
 
 
 @pytest.mark.unit
@@ -281,10 +297,8 @@ async def test_a_failover_voice_that_cannot_express_hears_only_the_words(
         tts=TTSConfig(provider="cartesia", failover=[TTSConfig(provider="deepgram")]),
         expressive_conversation=True,
     )
-    primary, backup = _create_tts_stage(config, credentials=creds("x")).services
-    text = "<<warm>> Hi [[laugh]] there."
-    assert (await primary._transform_text(text, "sentence")).strip() == text
-    assert (await backup._transform_text(text, "sentence")).strip() == "Hi there."
+    said = await _spoken_through_pipecat(config, "<<warm>> Hi [[laugh]] there.")
+    assert said == [_CARTESIA_SAYS, "Hi there."]
 
 
 @pytest.mark.unit
@@ -333,7 +347,8 @@ async def test_no_voice_reads_a_tag_aloud(tts, monkeypatch):
 
     monkeypatch.setenv("CARTESIA_API_KEY", "x")
     config = AgentConfig(tts=tts, expressive_conversation=True)
-    for service in _create_tts_stage(config, credentials=creds("x")).services:
+    stage = _create_tts_stage(config, credentials=creds("x"))
+    for service in getattr(stage, "services", [stage]):
         formatter = ExpressionFormatter(service.get_expression_adapter, service)
         for sentence in await _spoken_by(_TAGGED_REPLY, stage_direction_transform()):
             segments = formatter.parse(sentence, whole=False)
