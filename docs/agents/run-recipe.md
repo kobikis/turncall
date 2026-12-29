@@ -79,6 +79,16 @@ migrates a fresh database, which takes seconds.
 - `pyproject.toml`
 - `uv.lock`
 
+## Sync
+
+```sh
+# Warm's own command: brings the virtualenv in line with a branch that changed the lock.
+export UV_PROJECT_ENVIRONMENT=/home/agent/venv
+uv sync --frozen --extra dev --no-build --no-install-project --no-install-package en-core-web-sm --no-install-package coremltools --no-install-package docopt
+```
+
+Time limit: 10 minutes
+
 ## Test
 
 ```sh
@@ -112,3 +122,37 @@ COVERAGE_CORE=sysmon pytest -n 4 --dist worksteal || pytest --last-failed --last
 ```
 
 Time limit: 15 minutes
+
+## Test (one file)
+
+```sh
+export UV_PROJECT_ENVIRONMENT=/home/agent/venv
+uv sync --frozen --extra dev --no-build --no-install-package en-core-web-sm --no-install-package coremltools --no-install-package docopt
+uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-deps /opt/wheels/en_core_web_sm-3.8.0-py3-none-any.whl
+export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
+export PGDATA="$(mktemp -d)/pg"
+initdb -U turncall --auth=trust -E UTF8 --locale=C.UTF-8 -D "$PGDATA" >/dev/null
+pg_ctl -D "$PGDATA" -o "-k /tmp" -l "$PGDATA.log" -w start
+createdb -h /tmp -U turncall turncall
+psql -h /tmp -U turncall turncall -c 'CREATE EXTENSION IF NOT EXISTS vector'
+redis-server --daemonize yes --save "" >/dev/null
+export DATABASE_URL=postgresql+asyncpg://turncall@localhost:5432/turncall
+export REDIS_URL=redis://localhost:6379/0
+alembic upgrade head
+pytest {file} --junitxml={report}
+```
+
+Time limit: 10 minutes
+
+The factory runs a Ticket's cited tests this way on the code from before the Ticket, in a sandbox of
+its own, so the usual ports are free. The lines above `pytest` run once, the last one once per file.
+No `set -e`: it would end the check at the first failing test, which is the result it looks for.
+
+## Lint
+
+```sh
+/home/agent/venv/bin/ruff check src/ tests/ examples/
+```
+
+The same folders as CI's lint job. The full path, because Lint runs before Test has put the virtualenv
+on the PATH.
