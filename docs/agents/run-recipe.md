@@ -112,3 +112,9 @@ COVERAGE_CORE=sysmon pytest -n 4 --dist worksteal || pytest --last-failed --last
 ```
 
 Time limit: 15 minutes
+
+## Lint
+
+```sh
+ruff check src/ tests/
+```
