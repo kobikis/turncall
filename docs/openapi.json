@@ -8922,6 +8922,12 @@
             "title": "Language",
             "default": "en"
           },
+          "expressive_conversation": {
+            "type": "boolean",
+            "title": "Expressive Conversation",
+            "description": "Pipecat's expressive conversation: the LLM writes expression tags (delivery, sounds, pauses) that the voice performs. Cascade voice calls only; ignored on S2S and on SMS, Chat and WhatsApp text. A voice that cannot perform the tags speaks only the words, and the agent response warns about it",
+            "default": false
+          },
           "tools": {
             "items": {
               "$ref": "#/components/schemas/ToolDefinitionSchema"
