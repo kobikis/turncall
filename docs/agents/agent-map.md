@@ -1,6 +1,6 @@
 # Agent map
 
-TurnCall: production voice-agent platform. API-only backend (Python 3.12, FastAPI, Pipecat 1.18,
+TurnCall: production voice-agent platform. API-only backend (Python 3.12, FastAPI, Pipecat 1.19,
 PostgreSQL + pgvector, Redis) for AI voice agents over Twilio/Telnyx/Asterisk phone lines, WebRTC,
 WhatsApp, and SMS/chat. `CLAUDE.md` lists the reference pages in
 `docs/agents/reference/`; read the page for the area you touch.

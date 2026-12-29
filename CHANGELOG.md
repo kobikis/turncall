@@ -11,6 +11,17 @@ and is not part of this repository's history.
 
 ## [Unreleased]
 
+### Added
+
+- **`expressive_conversation` agent setting** (#582). Off by default; existing
+  agents behave as before. On a cascade agent the call runs Pipecat's
+  expressive conversation, so a capable voice (Cartesia, ElevenLabs
+  `eleven_v3`/`eleven_v4`) performs the expression tags the LLM writes. S2S and
+  SMS, Chat and WhatsApp text ignore it. The agent still saves with any voice;
+  the response warns with `voice_cannot_express` (per `tts` /
+  `tts.failover[i]` entry), `cartesia_emotions_english_only` and
+  `expressive_ignored_on_s2s`.
+
 ### Security
 
 - **A call-init `agent_id` resolves only in the call's own project** (#475).
@@ -27,6 +38,26 @@ and is not part of this repository's history.
   with the project and the id.
 
 ### Changed
+
+- **Transcripts leave out the narration the voice never spoke** (#594). On a
+  cascade call, a reply's bracketed asides (`[Ending the call...]`) and starred
+  sentences (`*Hanging up now.*`), which the voice already skipped, no longer
+  appear in the `transcript.final` event, `GET /v1/calls/{id}/transcript`, the
+  `call.ended` payload's `transcript` or the post-call analysis input. Before,
+  they were recorded as written. On a cascade voice that includes any bracketed
+  text (`[1]`, `[end_call()]`), since the voice drops it too. S2S transcripts
+  are unchanged: there the model speaks what it writes. A reply with no
+  narration is recorded exactly as before, paragraph breaks included.
+
+- **Pipecat 1.19** (#581, ADR-0038). `pipecat-ai` is pinned
+  `>=1.19.0,<1.20.0`, also in the `evals-audio` and `evals-jev` extras. The
+  Twilio and Asterisk serializers follow 1.19's contract: they return lists,
+  and `[]` for every frame they don't send now that WebSocket transports pass
+  them every frame. Every wire message is unchanged. Deepgram Nova now connects
+  without `deepgram-sdk`, and `redact_usage` still reaches Deepgram on the
+  listen URL. `deepgram-sdk` stays a direct dependency, because pipecat no
+  longer installs it. WebSocket TTS and STT back off after a refused connect
+  and give up after four, so failover can take over.
 
 - **The pipeline build takes only an accepted agent** (#481, parent #474).
   The build's own copies of the provider rules (xAI LLM/TTS, Grok Voice,

@@ -94,7 +94,9 @@ PUT refreshes this process's entry, other replicas see it within the TTL.
   reads the policy through `policy_for_project`, the same per-process cache
   (`POLICY_TTL_SECONDS`) as the rest of the call, so turning redaction on
   reaches the next call and the build never loads the detector (no database,
-  as in the demo: off). Needs `deepgram-sdk>=7.19.0`. Tests:
+  as in the demo: off). Since pipecat 1.19 both Nova and Flux put
+  `redact_usage=true` on the `/v1/listen` WebSocket URL they open themselves,
+  no SDK in between (ADR-0038). Tests:
   `tests/unit/test_deepgram_redact_usage.py`,
   `tests/live/test_live_deepgram_redact_usage.py`.
 - **#314** extends it past call events. `redaction.redact_json` (user JSON:

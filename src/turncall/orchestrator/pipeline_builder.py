@@ -284,4 +284,5 @@ async def _assemble(
         s2s_provider=config.s2s.provider,
         max_call_duration_seconds=config.max_call_duration_seconds,
         idle_message=config.idle_message,
+        expressive_conversation=config.expressive_conversation,
     )
