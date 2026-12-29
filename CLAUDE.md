@@ -169,3 +169,6 @@ is where the sibling builder repo puts its ADRs. See `docs/agents/domain.md`.
 - `docs/agents/agent-map.md`: what the repo is, where things live, commands, what not to touch.
 - `docs/agents/run-recipe.md`: how to boot, seed, health-check and test the app (Postgres + Redis).
 
+## Lesson: Pipecat 1.19 dropped deepgram-sdk; TurnCall imports it nowhere
+
+From Pipecat 1.19, `DeepgramSTTService` (Nova) opens Deepgram's `/v1/listen` WebSocket itself, and `pipecat-ai[deepgram]` no longer requires `deepgram-sdk`. On kobikis/turncall, nothing in `src/` or `tests/` imports `deepgram` either. Spec #580 said TurnCall imports it for eval transcription and agent config warnings, which was not true. `deepgram-sdk` stays a direct dependency only by that spec's decision. Before writing a spec that justifies a dependency by 'X imports it', grep for the import.
