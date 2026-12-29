@@ -67,7 +67,10 @@ passes the agent's setting; an S2S call gets the `expressive_ignored_on_s2s`
 warning at save and nothing on the call. The field is part of the agent config,
 so it travels with it: a stored agent's `config_blob` (one without the key reads
 as off, no migration), published versions, call-init and inline agents, and the
-demo's file agents. Its voice warnings are in `providers.md`.
+demo's file agents. Its voice warnings are in `providers.md`, and so is what
+each voice hears: the tags reach only a voice that can perform them, primary or
+failover, and never the transcript, the `transcript.final` call event and
+webhook, or post-call analysis, which reads those events (#583).
 
 ## Pre-Call Initialization (call-init)
 

@@ -64,3 +64,38 @@ async def test_a_reply_that_was_only_tags_is_not_written_down() -> None:
     tap, factory = _tap(tts_usable=None)
     await tap._log_transcript("[laughs]")
     factory.assert_not_called()
+
+
+async def test_an_expressive_reply_is_recorded_as_words_only(monkeypatch) -> None:
+    """Expressive conversation (#583): the LLM's reply carries expression tags
+    for the voice. The transcript, the call record and the webhook hold only
+    the words, so post-call analysis and takeaways never see a tag."""
+    from unittest.mock import AsyncMock
+
+    from turncall.events import dispatcher
+    from turncall.services import live_transcript
+    from turncall.services.call_analysis import _build_transcript_text
+    from turncall.storage.repositories import call_repo
+
+    recorded, sent = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(call_repo, "get_next_sequence_number", AsyncMock())
+    monkeypatch.setattr(call_repo, "create_call_event", recorded)
+    monkeypatch.setattr(dispatcher, "dispatch_event", sent)
+    tap, factory = _tap(tts_usable=True)
+    session = factory.return_value.__aenter__.return_value
+    session.begin_nested = MagicMock()  # a sync call returning a context
+
+    await tap._log_transcript(
+        "<<warm>> It's [[laugh]] ^^back^^ up. Hold on [[pause 300]] "
+        "your code is <<slow: A B 7>>."
+    )
+
+    words = "It's back up. Hold on your code is A B 7."
+    call_id = tap._call_context.call_id
+    assert [line.text for line in live_transcript.lines(call_id)] == [words]
+    record = recorded.call_args.kwargs["payload"]
+    assert record["text"] == words
+    assert sent.call_args.kwargs["payload"]["text"] == words
+    assert _build_transcript_text([{**record, "user_id": "assistant"}]) == (
+        f"Agent: {words}"
+    )
