@@ -156,3 +156,11 @@ No `set -e`: it would end the check at the first failing test, which is the resu
 
 The same folders as CI's lint job. The full path, because Lint runs before Test has put the virtualenv
 on the PATH.
+
+## Docs
+
+What the finish check runs after the tests, as CI does before them, so a stale `docs/openapi.json`
+(`make gen-openapi` rewrites it) is fixed before the pull request. The PATH is set again because Test's
+own setting doesn't reach this command.
+
+- generated: PATH=/home/agent/venv/bin:$PATH make check-openapi check-docs-nav
