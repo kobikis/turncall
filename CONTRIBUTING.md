@@ -126,6 +126,6 @@ so explicitly; that text becomes the changelog entry.
 
 ## Architecture
 
-See `CLAUDE.md` for the component map, `CONTEXT.md` for domain vocabulary, and
-`adr/` for decisions and the reasoning behind them. Read the relevant ADR
+See `CLAUDE.md` for the component map and the reference page of each area,
+`CONTEXT.md` for domain vocabulary, and `adr/` for decisions and the reasoning behind them. Read the relevant ADR
 before changing something it covers.

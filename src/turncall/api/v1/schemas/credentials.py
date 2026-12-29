@@ -84,7 +84,8 @@ class AsteriskCredential(BaseModel):
     """A project's own Asterisk, reached over ARI (#209).
 
     The project's Asterisk numbers ride it instead of the platform's. Defaults
-    match the platform's `ASTERISK_*` ones; see CLAUDE.md, "Carriers".
+    match the platform's `ASTERISK_*` ones; see
+    docs/agents/reference/carriers.md.
     """
 
     model_config = ConfigDict(extra="forbid")

@@ -43,8 +43,8 @@ AGENT = {
     ],
 }
 
-# On the call's log, never sent (`events/emit.py`, CLAUDE.md "Webhook
-# Events"). `call.ended` rows are the carrier's status and the agent's hangup
+# On the call's log, never sent (`events/emit.py`,
+# docs/agents/reference/webhook-events.md). `call.ended` rows are the carrier's status and the agent's hangup
 # marker; subscribers get the comprehensive one instead.
 STORED_ONLY = {
     "call.ended",

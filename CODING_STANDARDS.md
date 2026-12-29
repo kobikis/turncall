@@ -5,8 +5,9 @@ reads this file for its Standards axis, and so do human reviewers. Each rule
 says why it exists; where a test enforces it, the test is named. A rule with no
 test is enforced in review.
 
-`CLAUDE.md` maps the components, `CONTEXT.md` holds the vocabulary and `adr/`
-records the decisions. Read the ADR that covers an area before changing it.
+`CLAUDE.md` maps the components and lists the reference pages in
+`docs/agents/reference/`, `CONTEXT.md` holds the vocabulary and `adr/` records
+the decisions. Read the ADR that covers an area before changing it.
 
 ---
 
@@ -211,5 +212,5 @@ the diff.
 - `make lint && make test` pass.
 - `make check-openapi` passes. After an API change, run `make gen-openapi` and commit the result.
 - Every commit is `git commit -s`, and every message is a conventional commit.
-- The PR body says what a self-hoster would notice (a default, an env var, a response shape), since that text becomes the changelog entry. Add a row to `CLAUDE.md` when you introduce a new env var.
+- The PR body says what a self-hoster would notice (a default, an env var, a response shape), since that text becomes the changelog entry. Add a row to `docs/agents/reference/environment.md` when you introduce a new env var.
 - A change the Helm chart needs gets a PR in `kobikis/turncall-charts`.
