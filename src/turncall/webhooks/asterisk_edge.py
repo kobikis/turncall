@@ -30,7 +30,7 @@ the media stream may land on any process, since it carries the call id.
 One process per Asterisk app: ARI delivers an app's events to the newest
 WebSocket only, and the older one does not get them back when it leaves. With
 several replicas, `ASTERISK_EDGE_ENABLED` stays on in exactly one. See
-CLAUDE.md, "Carriers".
+docs/agents/reference/carriers.md.
 """
 
 from __future__ import annotations

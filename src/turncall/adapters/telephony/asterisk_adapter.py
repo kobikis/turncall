@@ -11,7 +11,7 @@ What ARI cannot do the way TurnCall defines it raises
 `UnsupportedCarrierAction` instead of doing something else under the same
 name: there is no outbound dialling, no recording URL, no SMS and nothing to
 configure on a number (the PBX's dialplan routes to TurnCall), and a transfer
-is cold only — see CLAUDE.md, "Carriers".
+is cold only — see docs/agents/reference/carriers.md.
 """
 
 from __future__ import annotations
