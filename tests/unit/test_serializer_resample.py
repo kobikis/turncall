@@ -33,7 +33,9 @@ def _frame(audio: bytes) -> OutputAudioRawFrame:
     return OutputAudioRawFrame(audio=audio, sample_rate=16000, num_channels=1)
 
 
-def _pcm(message: str | bytes | None) -> bytes:
+def _pcm(messages: list[str | bytes]) -> bytes:
+    assert len(messages) == 1  # pipecat 1.19: a list, one media message a frame
+    (message,) = messages
     assert isinstance(message, str)
     return g711.ulaw_to_pcm(base64.b64decode(json.loads(message)["media"]["payload"]))
 
@@ -66,7 +68,9 @@ async def test_an_interruption_drops_the_cut_off_replys_tail() -> None:
     serializer = TwilioFrameSerializer(stream_sid="SID")
     await _sent(serializer, first)
 
-    await serializer.serialize(InterruptionFrame())
+    assert await serializer.serialize(InterruptionFrame()) == [
+        '{"event": "clear", "streamSid": "SID"}'
+    ]
     after_barge_in = await _sent(serializer, second)
 
     assert after_barge_in == await _sent(
