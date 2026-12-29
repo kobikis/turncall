@@ -11,6 +11,17 @@ and is not part of this repository's history.
 
 ## [Unreleased]
 
+### Added
+
+- **`expressive_conversation` agent setting** (#582). Off by default; existing
+  agents behave as before. On a cascade agent the call runs Pipecat's
+  expressive conversation, so a capable voice (Cartesia, ElevenLabs
+  `eleven_v3`/`eleven_v4`) performs the expression tags the LLM writes. S2S and
+  SMS, Chat and WhatsApp text ignore it. The agent still saves with any voice;
+  the response warns with `voice_cannot_express` (per `tts` /
+  `tts.failover[i]` entry), `cartesia_emotions_english_only` and
+  `expressive_ignored_on_s2s`.
+
 ### Security
 
 - **A call-init `agent_id` resolves only in the call's own project** (#475).

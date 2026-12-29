@@ -210,3 +210,177 @@ class TestTheChannel:
         response = AgentResponse.from_row(self._row({"tts": "not a mapping"}))
 
         assert response.warnings == []
+
+
+# --- expressive_conversation (#582) ---------------------------------------
+
+CANNOT_EXPRESS = [
+    pytest.param(
+        {"provider": "elevenlabs"}, "elevenlabs", "eleven_flash_v2_5", id="flash"
+    ),
+    pytest.param(
+        {"provider": "deepgram"}, "deepgram", "aura-2-helena-en", id="deepgram"
+    ),
+    pytest.param(
+        {"provider": "openai"}, "openai", "gpt-realtime-2.1-mini", id="openai"
+    ),
+    pytest.param({"provider": "xai"}, "xai", "eve", id="xai"),
+]
+CAN_EXPRESS = [
+    pytest.param({"provider": "cartesia", "voice": "v-1"}, id="cartesia"),
+    pytest.param({"provider": "elevenlabs", "model": "eleven_v3"}, id="eleven_v3"),
+]
+
+
+def _expressive(**fields: Any) -> AgentConfig:
+    return AgentConfig(expressive_conversation=True, **fields)
+
+
+def _with(config: AgentConfig, code: str) -> list[dict[str, Any]]:
+    from turncall.orchestrator.config_warnings import config_warnings
+
+    return [w for w in config_warnings(config) if w["code"] == code]
+
+
+class TestAVoiceThatCannotExpress:
+    CODE = "voice_cannot_express"
+
+    @pytest.mark.parametrize(("tts", "provider", "model"), CANNOT_EXPRESS)
+    def test_the_primary_voice_warns_naming_its_provider_and_model(
+        self, tts: dict[str, Any], provider: str, model: str
+    ) -> None:
+        from turncall.orchestrator.config_warnings import voice_cannot_express_warnings
+
+        warnings = voice_cannot_express_warnings(_expressive(tts=TTSConfig(**tts)))
+
+        assert len(warnings) == 1
+        assert warnings[0]["code"] == self.CODE
+        assert warnings[0]["field"] == "tts"
+        message = warnings[0]["message"]
+        assert message.startswith(f"tts ({provider}, {model})")
+        assert set(warnings[0]) >= {"code", "message"}
+
+    @pytest.mark.parametrize(("tts", "provider", "model"), CANNOT_EXPRESS)
+    def test_a_failover_voice_warns_naming_its_index(
+        self, tts: dict[str, Any], provider: str, model: str
+    ) -> None:
+        primary = TTSConfig(provider="cartesia", voice="v-1")
+        config = _expressive(
+            tts=primary.model_copy(
+                update={
+                    "failover": [
+                        TTSConfig(provider="cartesia", voice="v-2"),
+                        TTSConfig(**tts),
+                    ]
+                }
+            )
+        )
+
+        warnings = _with(config, self.CODE)
+
+        assert [w["field"] for w in warnings] == ["tts.failover[1]"]
+        assert warnings[0]["message"].startswith(
+            f"tts.failover[1] ({provider}, {model})"
+        )
+
+    def test_one_warning_per_entry_that_cannot(self) -> None:
+        primary = TTSConfig(provider="deepgram")
+        config = _expressive(
+            tts=primary.model_copy(
+                update={
+                    "failover": [TTSConfig(provider="xai"), TTSConfig(provider="xai")]
+                }
+            )
+        )
+
+        assert [w["field"] for w in _with(config, self.CODE)] == [
+            "tts",
+            "tts.failover[0]",
+            "tts.failover[1]",
+        ]
+
+    def test_the_elevenlabs_warning_names_the_models_that_can(self) -> None:
+        (warning,) = _with(_expressive(tts=TTSConfig(provider="elevenlabs")), self.CODE)
+
+        assert "Only eleven_v3 and eleven_v4 can perform them" in warning["message"]
+
+    @pytest.mark.parametrize("tts", CAN_EXPRESS)
+    def test_a_voice_that_can_express_says_nothing(self, tts: dict[str, Any]) -> None:
+        assert _with(_expressive(tts=TTSConfig(**tts)), self.CODE) == []
+
+    @pytest.mark.parametrize(("tts", "provider", "model"), CANNOT_EXPRESS)
+    def test_with_the_setting_off_no_voice_warns(
+        self, tts: dict[str, Any], provider: str, model: str
+    ) -> None:
+        assert _with(AgentConfig(tts=TTSConfig(**tts)), self.CODE) == []
+
+
+class TestCartesiaNotInEnglish:
+    CODE = "cartesia_emotions_english_only"
+    CARTESIA = TTSConfig(provider="cartesia", voice="v-1")
+
+    def test_a_non_english_cartesia_agent_warns(self) -> None:
+        (warning,) = _with(_expressive(tts=self.CARTESIA, language="he"), self.CODE)
+
+        assert "English only" in warning["message"]
+        assert "he" in warning["message"]
+
+    def test_a_cartesia_failover_counts_too(self) -> None:
+        tts = TTSConfig(provider="deepgram").model_copy(
+            update={"failover": [self.CARTESIA]}
+        )
+        assert len(_with(_expressive(tts=tts, language="es"), self.CODE)) == 1
+
+    @pytest.mark.parametrize("language", ["en", "en-US"])
+    def test_english_says_nothing(self, language: str) -> None:
+        assert _with(_expressive(tts=self.CARTESIA, language=language), self.CODE) == []
+
+    def test_with_the_setting_off_it_says_nothing(self) -> None:
+        config = AgentConfig(tts=self.CARTESIA, language="he")
+        assert _with(config, self.CODE) == []
+
+    def test_without_cartesia_it_says_nothing(self) -> None:
+        config = _expressive(tts=TTSConfig(provider="deepgram"), language="he")
+        assert _with(config, self.CODE) == []
+
+
+class TestExpressiveIgnoredOnS2S:
+    CODE = "expressive_ignored_on_s2s"
+
+    def test_an_s2s_agent_with_the_setting_on_warns(self) -> None:
+        config = _expressive(pipeline_mode="s2s", s2s=S2SConfig(provider="openai"))
+
+        (warning,) = _with(config, self.CODE)
+        assert "expressive_conversation" in warning["message"]
+        assert "openai" in warning["message"]
+
+    def test_a_cascade_agent_with_the_setting_on_says_nothing(self) -> None:
+        assert _with(_expressive(tts=TTSConfig(provider="cartesia")), self.CODE) == []
+
+    def test_an_s2s_agent_with_the_setting_off_says_nothing(self) -> None:
+        assert _with(AgentConfig(pipeline_mode="s2s"), self.CODE) == []
+
+    def test_its_tts_is_not_warned_about_on_s2s(self) -> None:
+        """No TTS runs on an S2S call, so its voice has nothing to say."""
+        config = _expressive(pipeline_mode="s2s", language="he")
+        assert _codes(config).count("voice_cannot_express") == 0
+
+
+class TestTheAgentResponseCarriesThem:
+    def test_each_new_warning_reaches_the_response(self) -> None:
+        from turncall.api.v1.schemas.agents import AgentResponse
+
+        row = TestTheChannel._row(  # type: ignore[arg-type]
+            None,
+            {
+                "expressive_conversation": True,
+                "language": "he",
+                "tts": {"provider": "deepgram", "failover": [{"provider": "cartesia"}]},
+            },
+        )
+        codes = [
+            w["code"] for w in AgentResponse.from_row(row).model_dump()["warnings"]
+        ]
+
+        assert "voice_cannot_express" in codes
+        assert "cartesia_emotions_english_only" in codes

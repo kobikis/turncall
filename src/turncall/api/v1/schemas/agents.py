@@ -818,6 +818,16 @@ class AgentConfigSchema(BaseModel):
     llm: LLMConfigSchema = Field(default_factory=LLMConfigSchema)
     tts: TTSConfigSchema = Field(default_factory=TTSConfigSchema)
     language: str = Field(default="en", max_length=10)
+    expressive_conversation: bool = Field(
+        default=False,
+        description=(
+            "Pipecat's expressive conversation: the LLM writes expression tags "
+            "(delivery, sounds, pauses) that the voice performs. Cascade voice "
+            "calls only; ignored on S2S and on SMS, Chat and WhatsApp text. "
+            "A voice that cannot perform the tags speaks only the words, and "
+            "the agent response warns about it"
+        ),
+    )
     tools: list[ToolDefinitionSchema] = Field(default_factory=list)
     mcp_servers: list[MCPServerSchema] = Field(default_factory=list)
     guardrails: GuardrailsSchema = Field(default_factory=GuardrailsSchema)
