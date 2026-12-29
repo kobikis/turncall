@@ -29,6 +29,12 @@ the reply's transcript (`[friendly] Hello`, measured in #468). A lowercase
 word or words in brackets is such a tag, as is one capitalised word (`[Happy]`,
 also measured); `[1]` or `[Your Name]` is not. A tool call written out as text
 (`[end_call()]`) is kept: the voice says it ("End call.", call 9160c705).
+
+Expressive conversation's expression tags (#583: `[[laugh]]`, `[[pause 300]]`,
+`<<warm>>`, `^^stressed^^`) are direction for the voice as well: a voice that
+can perform them gets them intact, past the narration patterns that would turn
+`[[laugh]]` into `[]`; any other voice, a failover backup included, only their
+words. Like the voice tags, they never reach the transcript.
 """
 
 import re

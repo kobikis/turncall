@@ -42,6 +42,24 @@ cannot. Note that TurnCall builds ElevenLabs with the WebSocket
 Pipecat says doesn't serve v3/v4: the warning follows the model's capability,
 the call-side build for v3/v4 is not this setting's yet.
 
+What each voice hears (#583). Pipecat's expression formatter, on for the
+call, takes the tags out of each sentence before any TurnCall transform, sends
+the voice what its adapter can perform in its own markup, and leaves out the
+rest. TurnCall's stage-direction transform makes sure of it per TTS entry
+(`pipeline_factory._expression_tags`, by `config_warnings.voice_can_express`,
+the warning's rule): a capable voice gets the tags intact (`expression="kept"`,
+so the narration patterns never turn `[[laugh]]` into `[]`), any other voice
+only the words (`"removed"`), and each `tts.failover` member is judged on its
+own, so a Deepgram backup taking over from Cartesia mid-call never reads a tag.
+Narration (`[Ending the call...]`, starred sentences) is removed either way, and
+Cartesia's inline `<emotion/>`/`<break/>` tags keep their handling with the
+setting on or off: kept for Cartesia, stripped for every other voice. With the
+setting off the transform is the one every call had before. ElevenLabs
+`eleven_v3`/`eleven_v4` count as capable, but on the WebSocket service
+TurnCall builds Pipecat performs none of them, so its formatter drops them all.
+The transcript, call record, webhook and post-call analysis hold only the words
+(`strip_voice_tags`, see `pipecat.md`).
+
 The agent response warns, and the save is never refused (no 422):
 
 | Code | When |

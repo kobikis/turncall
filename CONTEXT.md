@@ -185,6 +185,26 @@ closed `wontfix`: same model gate, and deprecated in pipecat 1.6.0); and
 calling a respelling ("met-FOR-min") a pronunciation — only IPA is accepted,
 because only IPA can be turned into every provider's markup.
 
+**Expressive conversation** (`expressive_conversation`):
+An agent setting under which the LLM writes **expression tags** into its spoken
+replies, and a voice that can perform them speaks the reply with that delivery,
+those sounds and those pauses. Only a cascade agent has it: a realtime model
+speaks for itself. A voice that cannot express — including a backup voice that
+takes over mid-call — speaks only the words, and the agent is warned about it
+rather than refused.
+_Avoid_: "emotions" or "SSML" for the setting; it is provider-independent, and
+each voice turns the tags into its own markup.
+
+**Expression tag**:
+Direction for the voice written into an **expressive conversation**'s reply: a
+delivery for the words after it (`<<warm>>`), a delivery for a few words
+(`<<slow: A B 7>>`), stressed words (`^^back^^`), a sound (`[[laugh]]`) or a
+pause (`[[pause 300]]`). It is never spoken as text, and it is not part of what
+was said: a transcript, call record, webhook or call analysis holds only the
+words.
+_Avoid_: calling it a stage direction (narration, which no voice hears) or a
+voice tag (one provider's own markup, such as Cartesia's `<emotion/>`).
+
 ## Call quality of service
 
 **Soft cut** (vs **hard disconnect**):
